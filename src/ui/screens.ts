@@ -10,7 +10,7 @@ const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
 export interface ScreenHost {
   save: SaveData;
   tap(kind?: 'tap' | 'back'): void;
-  startMode(mode: 'jam' | 'attack' | 'challenge' | 'free' | 'daily', arg?: number | string): void;
+  startMode(mode: 'line' | 'jam' | 'attack' | 'challenge' | 'free' | 'daily', arg?: number | string): void;
   openGarage(): void;
   closeGarage(): void;
   previewLoadout(l: Loadout): void;
@@ -18,6 +18,8 @@ export interface ScreenHost {
   applySettings(): void;
   resetProgress(): void;
   menu(): void;
+  /** Someone's score to beat, from a shared link. */
+  rival: { name: string; score: number } | null;
   dailyInfo(): { date: string; title: string; desc: string; best: number; rivals: { name: string; score: number }[] };
 }
 
@@ -54,11 +56,12 @@ export class Screens {
         </div>
       </div>
       <div class="menu-main">
-        <button class="btn primary play-btn" data-go="jam"><span>Big Air Jam<small>4 attempts · best two count</small></span></button>
+        <button class="btn primary play-btn" data-go="line"><span>Full Send<small>${this.host.rival ? `Beat ${esc(this.host.rival.name)}: ${fmt(this.host.rival.score)}` : s.best.line ? `Your best: ${fmt(s.best.line)}` : 'Endless knuckles · 3 lives'}</small></span></button>
         <div class="mode-list">
+          <button class="mode-row" data-go="jam">Big Air Jam <small>4 attempts, best two count</small></button>
           <button class="mode-row" data-go="attack">Score Attack <small>Level ${s.attackLevel} · hit the target</small></button>
           <button class="mode-row" data-go="challenges">Trick Challenges <small>${s.challengesDone.length}/${CHALLENGES.length} done</small></button>
-          <button class="mode-row" data-go="daily">Daily Huck <span class="tag">${today.date}</span> <small>${esc(today.title)}</small></button>
+          <button class="mode-row" data-go="daily">Daily Huck <span class="tag">Today</span> <small>${esc(today.title)}</small></button>
           <button class="mode-row" data-go="free">Free Ride <small>no pressure, infinite laps</small></button>
         </div>
       </div>
@@ -72,7 +75,7 @@ export class Screens {
     this.on(el, '[data-go]', b => {
       const g = b.dataset.go!;
       this.host.tap();
-      if (g === 'jam' || g === 'free' || g === 'daily') this.host.startMode(g);
+      if (g === 'line' || g === 'jam' || g === 'free' || g === 'daily') this.host.startMode(g);
       else if (g === 'attack') this.attack();
       else if (g === 'challenges') this.challenges();
       else if (g === 'garage') this.host.openGarage();
@@ -80,7 +83,7 @@ export class Screens {
       else if (g === 'settings') this.settings();
       else if (g === 'tutorial') this.tutorial(() => this.menu());
     });
-    (el.querySelector('[data-go="jam"]') as HTMLElement).focus({ preventScroll: true });
+    (el.querySelector('[data-go="line"]') as HTMLElement).focus({ preventScroll: true });
   }
 
   private panel(title: string, body: string, cls = '') {
@@ -120,11 +123,12 @@ export class Screens {
     const body = `
       <h3 class="kicker" style="margin:4px 0 8px">Daily Huck · ${d.date}</h3>
       <div class="list">${dailyRows.map((r, i) => `<div class="row ${r.name.includes('(you)') ? 'me' : ''}"><div class="rank">${i + 1}</div><div class="grow"><h3>${esc(r.name)}</h3></div><div class="right">${fmt(r.score)}</div></div>`).join('')}</div>
-      <p class="kicker" style="margin:8px 0 18px;opacity:.5">Same setup for every rider today. Global boards are coming — for now it's you vs. the regulars.</p>
+      <p class="kicker" style="margin:8px 0 18px;opacity:.5">Same setup for every rider today. It's you against the regulars.</p>
       <h3 class="kicker" style="margin:4px 0 8px">Your best Big Air Jams</h3>
       <div class="list">${jam.length ? jam.map((j, i) => `<div class="row"><div class="rank">${i + 1}</div><div class="grow"><h3>${fmt(j.score)}</h3><p>${j.date} · finished ${ordinal(j.place)}</p></div></div>`).join('') : '<div class="row"><div class="grow"><p>No jams yet. Go drop in.</p></div></div>'}</div>
       <h3 class="kicker" style="margin:18px 0 8px">Records</h3>
       <div class="list">
+        <div class="row"><div class="grow"><h3>Best Full Send</h3></div><div class="right">${fmt(s.best.line)}</div></div>
         <div class="row"><div class="grow"><h3>Best trick</h3><p>${s.bestTrick ? esc(s.bestTrick.name) : '—'}</p></div><div class="right">${s.bestTrick ? fmt(s.bestTrick.score) : '—'}</div></div>
         <div class="row"><div class="grow"><h3>Best jam</h3></div><div class="right">${fmt(s.best.jam)}</div></div>
         <div class="row"><div class="grow"><h3>Runs · landed</h3></div><div class="right">${s.totalRuns} · ${s.totalLanded}</div></div>
@@ -146,7 +150,7 @@ export class Screens {
       <div class="setting">Graphics <div class="seg">${(['auto', 'low', 'high'] as const).map(q => `<button class="${s.quality === q ? 'on' : ''}" data-q="${q}">${q}</button>`).join('')}</div></div>
       <div class="setting">Rider name <input data-name maxlength="12" value="${esc(this.host.save.name)}" style="font:inherit;font-size:18px;width:150px;padding:6px 8px;background:rgba(255,255,255,.1);color:#fff;border:0;user-select:text;-webkit-user-select:text"></div>
       <div class="setting">Reset all progress <button class="btn small ghost" data-reset><span>Reset</span></button></div>
-      <p class="kicker" style="margin-top:20px;opacity:.5">KNUCKLE HUCK v1.0 · HaveAnApp · All sponsors are fictional.</p>`;
+      <p class="kicker" style="margin-top:20px;opacity:.5">KNUCKLE HUCK v2.0 · HaveAnApp · All sponsors are fictional.</p>`;
     const el = this.panel('Settings', body);
     el.querySelectorAll<HTMLInputElement>('input[type=range]').forEach(i => i.addEventListener('input', () => {
       (s as unknown as Record<string, number>)[i.dataset.k!] = Number(i.value); this.host.applySettings();
@@ -169,6 +173,7 @@ export class Screens {
   // ---------------------------------------------------------------- tutorial
   tutorial(done: () => void) {
     const steps = [
+      { h: 'Full Send', p: 'Knuckle after knuckle, faster every stage. Land <b>new tricks clean</b> to grow your chain. Land <b>what the judges call</b> for double points. Three bails and the line is over.', k: 'Smash snowmen. Dodge snowcats. Spell H-U-C-K for a life. Fill the Sick Meter for a MEGA HUCK.' },
       { h: 'Drop in & steer', p: 'Drag anywhere on the <b>left side</b> to steer. Push <b>up to tuck</b> for speed, <b>down to check</b> speed. The green band on the speedo is the knuckle sweet spot.', k: 'Keys: ← → steer · ↑ tuck · ↓ check' },
       { h: 'Hop, then huck', p: 'The deck runs in slow motion. <b>Tap POP on the orange line</b> to hop — land it and the board rebounds. Then <b>hold POP and release on the blue knuckle line</b> to huck. Two beats: hop… HUCK.', k: 'Keys: tap SPACE to hop · hold SPACE, release to huck · ← → during the hop = hop 180' },
       { h: 'Spin & flip', p: 'In the air, the <b>left stick spins</b> (left/right) and <b>flips</b> (up = frontflip, down = backflip). Push diagonally for corks, rodeos and mistys. Let go and the rider finishes the rotation.', k: 'Keys: arrows / WASD' },
@@ -182,8 +187,8 @@ export class Screens {
         <div class="tut-steps">${steps.map((_, j) => `<i class="${j <= i ? 'on' : ''}"></i>`).join('')}</div>
         <div class="tut-card"><div class="kicker" style="opacity:.6">${i + 1} / ${steps.length}</div><h3>${st.h}</h3><p>${st.p}</p><p class="keys">${st.k}</p></div>
         <div style="display:flex;gap:12px"><button class="btn ghost small" data-skip><span>${i === steps.length - 1 ? 'Back' : 'Skip'}</span></button><button class="btn primary" data-next><span>${i === steps.length - 1 ? 'Let\'s huck' : 'Next'}</span></button></div>`, 'tut scrim-full');
-      this.on(el, '[data-next]', () => { this.host.tap(); if (i < steps.length - 1) { i++; render(); } else { this.host.save.tutorialDone = true; this.host.applySettings(); done(); } });
-      this.on(el, '[data-skip]', () => { this.host.tap('back'); this.host.save.tutorialDone = true; this.host.applySettings(); done(); });
+      this.on(el, '[data-next]', () => { this.host.tap(); if (i < steps.length - 1) { i++; render(); } else { this.host.applySettings(); done(); } });
+      this.on(el, '[data-skip]', () => { this.host.tap('back'); this.host.applySettings(); done(); });
     };
     render();
   }
@@ -295,6 +300,38 @@ export class Screens {
     this.on(el, '[data-again]', () => { this.host.tap(); opts.onAgain(); });
     this.on(el, '[data-menu]', () => { this.host.tap('back'); opts.onMenu(); });
     (el.querySelector('[data-again]') as HTMLElement).focus({ preventScroll: true });
+  }
+
+  // ---------------------------------------------------------------- FULL SEND game over
+  gameOver(o: {
+    score: number; best: number; isBest: boolean; stage: string; hucks: number; chain: number; calls: number; snowmen: number;
+    bestHuck: { name: string; points: number } | null; xp: number; news: string[]; rival: { name: string; score: number } | null;
+    onAgain: () => void; onReplay: (() => void) | null; onShare: () => Promise<string>; onMenu: () => void;
+  }) {
+    const lv = levelForXp(this.host.save.xp);
+    const beat = o.rival && o.score > o.rival.score;
+    const title = beat ? `You beat ${esc(o.rival!.name)}` : o.isBest ? 'New best line' : 'Line over';
+    const gap = o.best - o.score;
+    const note = o.rival && !beat ? `${fmt(o.rival.score - o.score)} short of ${esc(o.rival.name)}` : !o.isBest && gap > 0 ? `${fmt(gap)} off your best` : '';
+    const stat = (n: string | number, l: string) => `<div><b>${n}</b><span>${l}</span></div>`;
+    const el = this.mount(`
+      <div class="go-head"><div class="kicker">Full Send · ${esc(o.stage)}</div><h2>${title}</h2></div>
+      <div class="res-total" data-total>0</div>
+      ${note ? `<div class="go-note">${note}</div>` : ''}
+      <div class="go-stats">${stat(o.hucks, 'landed')}${stat(`×${o.chain}`, 'best chain')}${stat(o.calls, 'calls hit')}${stat(o.snowmen, 'snowmen')}</div>
+      ${o.bestHuck ? `<div class="go-best"><span>Best huck</span><b>${esc(o.bestHuck.name)}</b><em>${fmt(o.bestHuck.points)}</em></div>` : ''}
+      <div class="go-xp"><span>Level ${lv.level}</span><div class="xpbar"><i style="width:${(lv.into / lv.need) * 100}%"></i></div><span>+${fmt(o.xp)} XP</span></div>
+      ${o.news.length ? `<div class="go-news">${o.news.slice(0, 4).map(n => `<span class="chip on">${esc(n)}</span>`).join('')}${o.news.length > 4 ? `<span class="chip">+${o.news.length - 4} more</span>` : ''}</div>` : ''}
+      <div class="go-actions"><button class="btn primary" data-again><span>Go Again</span></button>
+        ${o.onReplay ? '<button class="btn small" data-replay><span>Replay</span></button>' : ''}
+        ${o.score > 0 ? '<button class="btn small" data-share><span>Challenge a friend</span></button>' : ''}
+        <button class="btn small ghost" data-menu><span>Menu</span></button></div>`, 'gameover scrim-full');
+    this.on(el, '[data-again]', () => { this.host.tap(); o.onAgain(); });
+    this.on(el, '[data-replay]', () => { this.host.tap(); o.onReplay!(); });
+    this.on(el, '[data-share]', async b => { this.host.tap(); const msg = await o.onShare(); if (msg) b.querySelector('span')!.textContent = msg; });
+    this.on(el, '[data-menu]', () => { this.host.tap('back'); o.onMenu(); });
+    (el.querySelector('[data-again]') as HTMLElement).focus({ preventScroll: true });
+    return el.querySelector('[data-total]') as HTMLElement;
   }
 
   pause(onResume: () => void, onRestart: () => void, onMenu: () => void) {

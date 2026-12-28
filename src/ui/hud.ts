@@ -1,8 +1,12 @@
 /** In-run HUD: minimal, out of the rider's way. */
-import { COURSE } from '../physics/course';
+import { LOCAL as COURSE } from '../physics/course';
+import { MAX_LIVES, WORD } from '../game/line';
 import { sickTier } from '../scoring/scoring';
 
 const SEGS = 12;
+
+/** Restarts a CSS animation class. */
+function bump(e: HTMLElement, cls = 'bump') { e.classList.remove(cls); void e.offsetWidth; e.classList.add(cls); }
 
 export class Hud {
   el: HTMLElement;
@@ -24,10 +28,16 @@ export class Hud {
   constructor(el: HTMLElement) {
     this.el = el;
     el.innerHTML = `
+      <div class="vignette"></div>
       <div class="slowmo"><i></i><i></i></div>
       <div class="speedlines"></div>
       <div class="hud-tl"><button class="icon-btn" data-pause aria-label="Pause"><span>II</span></button><div class="hud-mode"><div class="m"></div><div class="s"></div></div></div>
-      <div class="hud-tr"><div class="sick"><div class="lbl">SICK METER · <b></b></div><div class="bar">${'<i></i>'.repeat(SEGS)}</div></div></div>
+      <div class="hud-tr"><div class="sick"><div class="lbl"><span>SICK METER · </span><b></b></div><div class="bar">${'<i></i>'.repeat(SEGS)}</div></div></div>
+      <div class="ls">
+        <div class="ls-chain"><b></b><small>chain</small></div>
+        <div class="ls-right"><div class="ls-lives" role="img"></div><div class="ls-word" role="img"></div></div>
+        <div class="call"><div class="k">Judges want</div><div class="w"></div><div class="how"></div></div>
+      </div>
       <div class="timing"><div class="track"><div class="zone hg"></div><div class="zone hp"></div><div class="zone g"></div><div class="zone p"></div><div class="mark"></div><div class="charge"></div></div><div class="lbls"><span class="l-hop">Hop</span><span class="l-huck">Huck</span></div></div>
       <div class="speedo"><span class="v">0</span><span class="u">KM/H</span><div class="band"><div class="ok"></div><div class="cur"></div></div><div class="hint"></div></div>
       <div class="trick-live"><div class="name"></div><div class="chips"></div></div>
@@ -37,7 +47,9 @@ export class Hud {
       <div class="hint-banner"></div>
       <div class="ready-banner"></div>
       <div class="flash"></div>
-      <div class="vignette"></div>
+      <div class="bonus"></div>
+      <div class="stage-card"></div>
+      <div class="wipe"></div>
       <div class="toast-stack"></div>
       <div class="key-legend"></div>
     `;
@@ -58,6 +70,7 @@ export class Hud {
     this.q<HTMLElement>('.l-hop').style.left = `${span(COURSE.hopZ)}%`; this.q<HTMLElement>('.l-huck').style.left = `${span(COURSE.knuckleZ)}%`;
     const g = this.q<HTMLElement>('.zone.g'); g.style.left = `${span(COURSE.knuckleZ - 3.6)}%`; g.style.width = `${span(COURSE.knuckleZ + 3.6) - span(COURSE.knuckleZ - 3.6)}%`;
     const p = this.q<HTMLElement>('.zone.p'); p.style.left = `${span(COURSE.knuckleZ - 1.6)}%`; p.style.width = `${span(COURSE.knuckleZ + 1.6) - span(COURSE.knuckleZ - 1.6)}%`;
+    this.q('.stage-card').addEventListener('animationend', e => (e.currentTarget as HTMLElement).classList.remove('go'));
     this.setBand(this.band[0], this.band[1]);
     this.legend.innerHTML = `<kbd>←→</kbd> steer / spin · <kbd>↑↓</kbd> tuck·press / flip<br><kbd>SPACE</kbd> tap to hop · hold &amp; release to huck · <kbd>E</kbd> switch<br>Grabs <kbd>J</kbd>indy <kbd>U</kbd>mute <kbd>O</kbd>melon <kbd>P</kbd>method <kbd>L</kbd>stale <kbd>I</kbd>nose <kbd>K</kbd>tail · <kbd>SHIFT</kbd> tweak`;
   }
@@ -135,14 +148,23 @@ export class Hud {
     this.vignette.className = `vignette ${t.tier >= 2 ? 't' + t.tier : ''}`;
   }
 
-  stamp(text: string, cls: string, sub = '') {
+  stamp(text: string, cls: string, sub = '', landing = false) {
+    // landing calls sit higher so the points fit under them, clear of the rider
+    this.msg.classList.toggle('landing', landing);
     this.msg.innerHTML = `<div class="stamp ${cls}">${text}</div>${sub ? `<div class="sub">${sub}</div>` : ''}`;
   }
-  scorePop(text: string) {
+  /** Points off the last landing. `extra` lines stack underneath. */
+  scorePop(text: string, extra: string[] = []) {
+    this.el.querySelectorAll('.score-pop').forEach(e => e.remove());
     const d = document.createElement('div');
-    d.className = 'score-pop'; d.textContent = text;
+    d.className = 'score-pop'; d.innerHTML = text + extra.map(e => `<span>${e}</span>`).join('');
     this.el.appendChild(d);
     setTimeout(() => d.remove(), 1700);
+  }
+  /** Small change picked up on the way: letters and snowmen. */
+  bonus(text: string) {
+    const e = this.q('.bonus');
+    e.textContent = text; bump(e, 'go');
   }
   say(text: string) {
     this.caption.textContent = text;
@@ -160,6 +182,37 @@ export class Hud {
     this.ready.innerHTML = b ? `<div class="a">${a}</div><div class="b">${b}</div><div class="c">${c}</div>` : '';
   }
   doFlash() { this.flash.classList.remove('go'); void this.flash.offsetWidth; this.flash.classList.add('go'); }
+  // ---- FULL SEND ----
+  setLine(on: boolean) { this.el.classList.toggle('line', on); }
+  private lastLine = '';
+  lineState(o: { lives: number; chain: number; letters: boolean[] }) {
+    const key = `${o.lives}|${o.chain}|${o.letters}`;
+    if (key === this.lastLine) return;
+    this.lastLine = key;
+    const lives = this.q('.ls-lives'), word = this.q('.ls-word'), chain = this.q('.ls-chain');
+    lives.innerHTML = Array.from({ length: MAX_LIVES }, (_, i) => `<i class="${i < o.lives ? 'on' : ''}"></i>`).join('');
+    lives.setAttribute('aria-label', `${o.lives} lives left`);
+    word.innerHTML = [...WORD].map((c, i) => `<i class="${o.letters[i] ? 'on' : ''}">${c}</i>`).join('');
+    word.setAttribute('aria-label', `Letters collected: ${[...WORD].filter((_, i) => o.letters[i]).join(' ') || 'none'}`);
+    const b = chain.querySelector('b')!;
+    if (b.textContent !== `×${o.chain}`) { b.textContent = `×${o.chain}`; bump(chain); }
+    chain.dataset.heat = String(o.chain >= 7 ? 3 : o.chain >= 4 ? 2 : o.chain >= 2 ? 1 : 0);
+  }
+  call(label: string, how: string) {
+    const c = this.q('.call');
+    c.classList.remove('hit');
+    this.q('.call .w').textContent = label; this.q('.call .how').textContent = how;
+    bump(c);
+  }
+  callHit() { this.q('.call').classList.add('hit'); }
+  mega(on: boolean) { this.sick.classList.toggle('mega', on); if (on) this.sickLbl.textContent = 'MEGA HUCK READY'; }
+  stageCard(n: number, name: string) {
+    const c = this.q('.stage-card');
+    c.innerHTML = `<div class="a">Stage ${n}</div><div class="b">${name}</div>`;
+    bump(c, 'go');
+  }
+  wipe() { bump(this.q('.wipe'), 'go'); }
+
   private toastQueue: [string, string][] = [];
   private toastBusy = false;
   toast(title: string, text: string) {
@@ -177,6 +230,6 @@ export class Hud {
     setTimeout(() => this.nextToast(), 2150);
   }
   clearTransient() {
-    this.msg.innerHTML = ''; this.trick.style.opacity = '0'; this.land.classList.remove('on'); this.timing.classList.remove('on'); this.slowMo(false); this.speedLines(0); this.setHint(''); this.readyBanner('', '', '');
+    this.msg.innerHTML = ''; this.q('.stage-card').classList.remove('go'); this.el.querySelectorAll('.score-pop').forEach(e => e.remove()); this.trick.style.opacity = '0'; this.land.classList.remove('on'); this.timing.classList.remove('on'); this.slowMo(false); this.speedLines(0); this.setHint(''); this.readyBanner('', '', '');
   }
 }

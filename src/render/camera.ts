@@ -39,7 +39,13 @@ export class CameraRig {
     if (snap) this.snap = true;
   }
   shake(a: number) { this.shakeAmt = Math.max(this.shakeAmt, a); }
+  /** Slides the picture so the rider clears the menu text. Fractions of the screen. */
+  frame(x: number, y: number) {
+    if (x || y) this.cam.setViewOffset(this.w, this.h, -x * this.w, -y * this.h, this.w, this.h); else this.cam.clearViewOffset();
+  }
+  private w = 1; private h = 1;
   resize(w: number, h: number) {
+    this.w = w; this.h = h;
     this.cam.aspect = w / h;
     // Portrait phones get a wider view so the jump stays readable
     this.fov = this.cam.aspect < 0.8 ? 74 : this.cam.aspect < 1.2 ? 66 : 58;
@@ -125,10 +131,11 @@ export class CameraRig {
         break;
       }
       case 'replay-broadcast': {
-        const x = 26, z = Math.min(Math.max(rider.z - 4, 40), 175);
-        tp.set(x, visualY(x, z) + 6, z);
+        const o = COURSE.offset, x = COURSE.kind === 'line' ? 14 : 26, z = Math.min(Math.max(rider.z - 4, 40 + o), 175 + o);
+        // over the crowd and the fence, whichever way the bank falls
+        tp.set(x, Math.max(visualY(x, z), profileY(z)) + 6, z);
         tl.copy(rider);
-        rate = 3; fovTarget = 30 + Math.min(20, Math.abs(rider.z - z) * 0.4);
+        rate = 7; fovTarget = 30 + Math.min(20, Math.abs(rider.z - z) * 0.4);
         if (portrait) fovTarget += 14;
         break;
       }
@@ -136,7 +143,7 @@ export class CameraRig {
         const z = COURSE.landingEndZ + 8, x = -7;
         tp.set(x, profileY(z) + 1.3, z);
         tl.copy(rider);
-        rate = 8; fovTarget = rider.z < 60 ? 22 : 40 + Math.max(0, 50 - Math.abs(rider.z - z)) * 0.3;
+        rate = 8; fovTarget = rider.z < 60 + COURSE.offset ? 22 : 40 + Math.max(0, 50 - Math.abs(rider.z - z)) * 0.3;
         if (portrait) fovTarget += 14;
         break;
       }

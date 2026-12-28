@@ -1,12 +1,13 @@
 {
   "name": "knuckle-huck",
   "private": true,
-  "version": "1.1.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
+    "test": "node scripts/test.mjs",
     "sim": "node --experimental-strip-types scripts/sim.ts"
   },
   "dependencies": {
