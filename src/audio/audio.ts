@@ -164,6 +164,24 @@ export class AudioEngine {
     else { [523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.25, 0.07, 'triangle', undefined, i * 0.07)); }
   }
 
+  /** Chain link: climbs a scale, so a long chain sounds like one. */
+  chain(n: number) {
+    const scale = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24];
+    const f = 392 * Math.pow(2, scale[Math.min(n, 10)] / 12);
+    this.tone(f, 0.16, 0.1, 'square'); this.tone(f * 1.5, 0.3, 0.09, 'triangle', undefined, 0.07);
+    if (n >= 5) this.tone(f * 2, 0.4, 0.06, 'triangle', undefined, 0.14);
+  }
+  chainLost() { this.tone(300, 0.5, 0.12, 'sawtooth', 70); }
+  letter(i: number) { const f = [523, 659, 784, 1047][i]; this.tone(f, 0.12, 0.1, 'square'); this.tone(f * 2, 0.35, 0.07, 'triangle', undefined, 0.05); }
+  smash() { this.burst(0.18, 1100, 0.7, 0.55, 'lowpass', 260); this.burst(0.1, 3200, 1, 0.3); this.tone(150, 0.1, 0.3, 'sine', 60); }
+  callHit() { [784, 988, 1175, 1568].forEach((f, i) => this.tone(f, 0.22, 0.07, 'square', undefined, i * 0.055)); }
+  megaReady() { this.tone(110, 0.7, 0.18, 'sawtooth', 440); this.tone(220, 0.7, 0.08, 'square', 880, 0.05); }
+  mega() { this.tone(70, 0.7, 0.7, 'sine', 32); this.burst(0.9, 300, 0.6, 0.6, 'bandpass', 4200); [262, 392, 523].forEach(f => this.tone(f, 0.8, 0.06, 'sawtooth', f * 2)); }
+  stage() { [392, 523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.4, 0.07, 'square', undefined, i * 0.08)); this.burst(1.4, 600, 0.5, 0.2, 'bandpass', 3000); }
+  gameOver() { [392, 349, 294, 196].forEach((f, i) => this.tone(f, 0.45, 0.09, 'square', undefined, i * 0.16)); }
+
+  /** Each stage of the endless line lifts the run track in tempo and key. */
+  musicStage(i: number) { this.seq?.setStage(i); }
   playMusic(song: Song) { this.seq?.play(song); }
   musicIntensity(v: number) { this.seq?.setIntensity(v); }
   musicDuck(on: boolean) { if (this.ctx) this.music.gain.setTargetAtTime(this.settings.music * 0.55 * (on ? 0.4 : 1), this.ctx.currentTime, 0.2); }
@@ -210,9 +228,15 @@ class Sequencer {
     const dg = ctx.createGain(); dg.gain.value = 0.35; this.dist.connect(dg); dg.connect(this.bus);
   }
   setIntensity(v: number) { this.intensity = Math.max(0, Math.min(1, v)); }
+  private shift = 0;
+  setStage(i: number) {
+    this.shift = [0, 2, 3, 5, 7][i % 5];
+    if (this.song === 'run') this.bpm = 138 + Math.min(8, i) * 4;
+  }
   play(song: Song) {
     if (this.song === song) return;
     this.song = song;
+    this.shift = 0;
     this.bpm = song === 'menu' ? 96 : 138;
     this.step = 0;
     this.nextTime = this.ctx.currentTime + 0.1;
@@ -256,7 +280,7 @@ class Sequencer {
   private tick(step: number, t: number) {
     const s16 = step % 16, bar = Math.floor(step / 16) % 8;
     const I = this.intensity;
-    const midi = (n: number) => 440 * Math.pow(2, (n - 69) / 12);
+    const midi = (n: number) => 440 * Math.pow(2, (n + this.shift - 69) / 12);
     if (this.song === 'menu') {
       // laid-back boom-bap with a jazzy loop
       if (s16 === 0 || s16 === 10) this.kick(t, 0.8);
@@ -303,6 +327,10 @@ export const LINES = {
   big: ['The crowd is losing it!', 'That is huge!', 'Unreal amplitude!'],
   repeat: ['Again? The judges want something new.', 'We\'ve seen that one.'],
   sick: ['The place is going off!', 'Sick meter is maxed!'],
+  call: ['That is what the judges wanted!', 'Exactly what they asked for!', 'The judges are on their feet!'],
+  mega: ['Mega huck! Look at the hang time!', 'That is orbital!'],
+  stage: ['Here comes the next stage!', 'It only gets faster from here.'],
+  over: ['That\'s the line, folks!', 'What a run. What a wreck.'],
   knuckled: ['Knuckled it! Needed more speed!', 'Came up short on the knuckle!'],
   flat: ['Overshot to flat! Ouch!', 'Way too much speed!'],
 };

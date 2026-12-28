@@ -121,18 +121,6 @@ export function signTexture(text: string, bg = '#ffffff', fg = '#0f1c30') {
   return tex(c);
 }
 
-export function skyTexture() {
-  const { c, g } = canvas(4, 256);
-  const grd = g.createLinearGradient(0, 0, 0, 256);
-  grd.addColorStop(0, '#1b4f9c');
-  grd.addColorStop(0.45, '#5d97d6');
-  grd.addColorStop(0.62, '#b9d6f0');
-  grd.addColorStop(0.7, '#e6f0f8');
-  grd.addColorStop(1, '#e6f0f8');
-  g.fillStyle = grd; g.fillRect(0, 0, 4, 256);
-  return tex(c);
-}
-
 export function flakeTexture() {
   const { c, g } = canvas(32, 32);
   const grd = g.createRadialGradient(16, 16, 0, 16, 16, 16);

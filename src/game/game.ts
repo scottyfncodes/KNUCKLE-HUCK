@@ -1,15 +1,17 @@
 /**
  * Game orchestrator: owns the renderer and all systems, runs the fixed-step
  * simulation, and drives modes (Jam, Score Attack, Challenges, Free Ride,
- * Daily Huck), results, replays and persistence.
+ * Daily Huck, and FULL SEND, the endless line), results, replays and persistence.
  */
 import * as THREE from 'three';
-import { COURSE, groundY, profileY } from '../physics/course';
+import { COURSE, LOCAL, groundY, profileY, useCourse } from '../physics/course';
 import { RunSim, sampleFrames, PHASE_FROM_CODE, type Frame } from './run';
 import { RiderModel, defaultPose } from '../render/riderModel';
 import { buildVenue, type Venue } from '../render/environment';
+import { LineVenue } from '../render/lineVenue';
+import { Atmosphere } from '../render/atmosphere';
 import { CameraRig, REPLAY_ANGLES, type CamMode } from '../render/camera';
-import { Particles } from '../render/effects';
+import { LandingMarker, Particles, Ribbon } from '../render/effects';
 import { Input, type InputState } from '../input/input';
 import { AudioEngine, LINES, pick } from '../audio/audio';
 import { Hud } from '../ui/hud';
@@ -21,9 +23,11 @@ import { loadSave, newlyUnlocked, writeSave, defaultSave, type SaveData } from '
 import { GRAB_NAME, type GrabId } from '../tricks/tricks';
 import { rng } from '../render/textures';
 import type { Conditions } from '../physics/rider';
+import { LineGame, type MoodId } from './line';
+import { PILOT_TRICKS, autopilot } from './autopilot';
 
-type Mode = 'jam' | 'attack' | 'challenge' | 'free' | 'daily';
-type State = 'menu' | 'garage' | 'run' | 'results' | 'replay' | 'summary' | 'paused' | 'tutorial';
+type Mode = 'line' | 'jam' | 'attack' | 'challenge' | 'free' | 'daily';
+type State = 'menu' | 'garage' | 'run' | 'results' | 'replay' | 'summary' | 'paused';
 
 interface Session {
   mode: Mode;
@@ -38,26 +42,33 @@ interface Session {
   boardOverride?: string;
   bonusGrab?: GrabId;
   rivals?: { name: string; score: number }[];
-  startedLevel: number;
+  /** FULL SEND only */
+  line?: LineGame;
+  /** Things earned mid-run, shown when it ends. */
+  news: string[];
+  xp: number;
+  bestClip?: Clip;
 }
+
+/** A stretch of recorded run to replay. */
+interface Clip { frames: Frame[]; landing: THREE.Vector3; knuckle: number; endless: boolean }
 
 const SIM_DT = 1 / 120;
 /** Time scale on the deck ("knuckle time") and on the in-run. */
 const DECK_TIME = 0.4, INRUN_TIME = 1.22;
-const DEMO_SCRIPTS: ((t: number, z: number, air: number, phase: string) => Partial<InputState>)[] = [
-  // Frontside 720 Melon
-  (_t, z, air, ph) => ph === 'air' ? { x: air < 0.95 ? -1 : 0, grab: air > 0.35 && air < 1.9 ? 'melon' : null, tweak: air > 0.9 && air < 1.6 ? 1 : 0 } : { y: z < 60 ? 0.5 : 0, pop: (z > 70.6 && z < 71.6) || (z > 80 && z < 86.6) },
-  // Backside Cork 540 Indy
-  (_t, z, air, ph) => ph === 'air' ? { x: air < 0.75 ? 1 : 0, y: air < 0.55 ? -1 : 0, grab: air > 0.3 && air < 1.7 ? 'indy' : null } : { x: ph === 'hop' ? -1 : 0, y: z < 60 ? 0.3 : 0, pop: (z > 70.4 && z < 71.4) || (z > 80 && z < 86.4) },
-  // Late Backside 360 Method
-  (_t, z, air, ph) => ph === 'air' ? { x: air > 1.4 && air < 2.1 ? 1 : 0, grab: air > 0.2 && air < 1.5 ? 'method' : null, tweak: air > 0.5 && air < 1.4 ? 1 : 0 } : { y: z < 60 ? 0.4 : 0, pop: z > 80 && z < 86.8 },
-];
+const ATTACK_MOODS: MoodId[] = ['day', 'day', 'gold', 'dusk', 'night', 'night'];
+/** Board trail colour by Sick Meter tier. */
+const TRAIL = ['#2b8cff', '#a6d400', '#ff5a1f', '#ff2f86'];
 
 export class Game {
   renderer!: THREE.WebGLRenderer;
   scene = new THREE.Scene();
   rig = new CameraRig();
   venue!: Venue;
+  line!: LineVenue;
+  sky!: Atmosphere;
+  private trailNose!: Ribbon; private trailTail!: Ribbon; private track!: Ribbon;
+  private marker!: LandingMarker;
   rider!: RiderModel;
   particles!: Particles;
   input: Input;
@@ -76,8 +87,15 @@ export class Game {
   private huckKick = 0;
   private last = performance.now();
   private t = 0;
-  private demo: { frames: Frame[]; t: number; idx: number; cam: number } = { frames: [], t: 0, idx: 0, cam: 0 };
+  private demo: { run: RunSim; inp: InputState; n: number; acc: number } | null = null;
   private pendingScore: RunScore | null = null;
+  /** A full Sick Meter is waiting for the next pop. */
+  private megaReady = false;
+  private wiped = false;
+  private pilotX = 0;
+  /** ?beat=SCORE&by=NAME: a friend's score to chase. */
+  readonly rival = readRival();
+  private clip: Clip | null = null;
   private replay = { t: 0, end: 0, slow: true, angle: 0, ui: null as null | { setLabel(l: string): void } };
   private lastResults: (() => void) | null = null;
   private frameTimes: number[] = [];
@@ -90,7 +108,7 @@ export class Game {
   private garageReturn: State = 'menu';
   private fallbackPos = new THREE.Vector3();
   /** ?bot=N drives runs with a scripted rider (used for automated visual testing). */
-  private bot: number | null = (() => { const v = new URLSearchParams(location.search).get('bot'); return v === null ? null : Number(v) % DEMO_SCRIPTS.length; })();
+  private bot: number | null = (() => { const v = new URLSearchParams(location.search).get('bot'); return v === null ? null : Number(v) % PILOT_TRICKS.length; })();
 
   constructor() {
     this.save = loadSave();
@@ -113,23 +131,31 @@ export class Game {
     }
     const r = this.renderer;
     r.outputColorSpace = THREE.SRGBColorSpace;
-    r.toneMapping = THREE.ACESFilmicToneMapping;
-    r.toneMappingExposure = 1.05;
+    // Neutral keeps snow white and jackets saturated where ACES greys both
+    r.toneMapping = THREE.NeutralToneMapping;
+    r.toneMappingExposure = 1;
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFSoftShadowMap;
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, this.save.settings.quality === 'low' ? 1 : 2);
     progress(0.3, 'Sculpting the knuckle…');
     await nextFrame();
+    this.sky = new Atmosphere(this.scene);
     this.venue = buildVenue(this.scene);
+    progress(0.45, 'Stacking knuckles…');
+    await nextFrame();
+    this.line = new LineVenue(this.scene);
     progress(0.6, 'Waxing boards…');
     await nextFrame();
     this.rider = new RiderModel(this.save.loadout);
     this.scene.add(this.rider.root);
     this.particles = new Particles(this.scene);
+    this.trailNose = new Ribbon(this.scene, 70, 0.55, 0.1, TRAIL[0], 0.85);
+    this.trailTail = new Ribbon(this.scene, 70, 0.55, 0.1, TRAIL[0], 0.85);
+    this.track = new Ribbon(this.scene, 260, 7, 0.45, '#7fa0cc', 0.42, true);
+    this.marker = new LandingMarker(this.scene);
     this.particles.scale = this.save.settings.quality === 'low' ? 0.5 : 1;
     progress(0.8, 'Warming up the crowd…');
     await nextFrame();
-    this.buildDemo();
     this.computeSpeedBand();
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -146,6 +172,7 @@ export class Game {
     this.applySettings();
     // warm up shaders
     this.rig.update(0.016, this.rider.root.position, new THREE.Vector3());
+    this.venue.group.visible = this.line.group.visible = true;
     r.compile(this.scene, this.rig.cam);
     progress(1, 'Drop in!');
     this.toMenu();
@@ -154,10 +181,10 @@ export class Game {
 
   // ------------------------------------------------------------------ host for screens
   private makeHost() {
-    // eslint-disable-next-line @typescript-eslint/no-this-alias
     const g = this;
     return {
       get save() { return g.save; },
+      get rival() { return g.rival; },
       tap: (k: 'tap' | 'back' = 'tap') => { g.audio.unlock(); g.audio.ui(k); },
       startMode: (m: Mode, arg?: number | string) => g.startSession(m, arg),
       openGarage: () => g.openGarage(),
@@ -165,7 +192,7 @@ export class Game {
       previewLoadout: (l: Loadout) => g.rider.applyLoadout(l),
       commitLoadout: (l: Loadout) => { g.save.loadout = { ...l }; g.persist(); },
       applySettings: () => g.applySettings(),
-      resetProgress: () => { const s = defaultSave(); s.tutorialDone = true; g.save = s; g.persist(); g.rider.applyLoadout(s.loadout); },
+      resetProgress: () => { const s = defaultSave(); g.save = s; g.persist(); g.rider.applyLoadout(s.loadout); },
       menu: () => g.toMenu(),
       dailyInfo: () => g.dailyInfo(),
     };
@@ -183,7 +210,8 @@ export class Game {
       this.pixelRatio = Math.min(this.pixelRatio, maxPR);
       if (s.quality === 'high') this.pixelRatio = maxPR;
       if (s.quality === 'low') this.pixelRatio = 1;
-      this.renderer.shadowMap.enabled = s.quality !== 'low';
+      // through the light, not the renderer: a disabled renderer leaves the last shadow stuck on the snow
+      this.sky.sun.castShadow = s.quality !== 'low';
       this.particles.scale = s.quality === 'low' ? 0.5 : 1;
       this.resize();
     }
@@ -222,6 +250,7 @@ export class Game {
       date, wind, snowSpeed, board, bonusGrab,
       title: `${GRAB_NAME[bonusGrab]} ×2 · ${snowTxt}`,
       desc: `Loaner board: ${BOARDS.find(b => b.id === board)!.name}. ${windTxt}, ${snowTxt}. ${GRAB_NAME[bonusGrab]} grabs score double style. 3 attempts, best counts.`,
+      mood: (['day', 'gold', 'dusk', 'night'] as const)[h % 4],
       best: this.save.daily[date] ?? 0,
       rivals,
     };
@@ -250,20 +279,18 @@ export class Game {
     if (okSpeeds.length) this.hud.setBand(Math.min(...okSpeeds) - 2, Math.max(...okSpeeds) + 2);
   }
 
-  private buildDemo() {
-    const stats = effectiveStats(this.save.loadout);
-    const idx = this.demo.idx % DEMO_SCRIPTS.length;
-    const script = DEMO_SCRIPTS[idx];
-    const sim = new RunSim(stats.board, stats.response, { wind: 0, snowSpeed: 1 });
-    sim.drop();
-    const inp = blankInput();
-    for (let i = 0; i < 120 * 22 && sim.phase !== 'done'; i++) {
-      const p = script(sim.t, sim.phys.pos.z, sim.tricks.airTime, sim.hopAir ? 'hop' : sim.phase);
-      inp.x = p.x ?? 0; inp.y = p.y ?? 0; inp.pop = !!p.pop; inp.grab = (p.grab as GrabId) ?? null; inp.tweak = p.tweak ?? 0;
-      sim.step(SIM_DT, inp);
-    }
-    this.demo.frames = sim.frames;
-    this.demo.t = 0;
+  /** Swaps between the stadium jump and the endless mountain. */
+  private setVenue(kind: 'jam' | 'line', mood: MoodId, fade = 0) {
+    this.venue.group.visible = kind === 'jam';
+    this.line.group.visible = kind === 'line';
+    this.sky.setVenue(kind === 'line');
+    this.sky.setMood(mood, fade);
+  }
+
+  private clearFx() {
+    this.particles.clear(); this.trailNose.clear(); this.trailTail.clear(); this.track.clear();
+    this.line.clearProps();
+    this.marker.update(false, this.fallbackPos, this.fallbackPos, 0, false);
   }
 
   // ------------------------------------------------------------------ state changes
@@ -273,42 +300,40 @@ export class Game {
     this.input.setMode('off');
     this.hud.show(false);
     this.hud.clearTransient();
-    this.rig.setMode('replay-broadcast');
+    this.clearFx();
+    this.startDemo();
     this.screens.menu();
     this.audio.playMusic('menu');
     this.audio.musicIntensity(0.3);
     this.audio.stopRide();
-    this.particles.clear();
-    this.demo.t = 0;
   }
 
   openGarage() {
     this.garageReturn = this.state === 'garage' ? this.garageReturn : this.state;
     this.state = 'garage';
+    this.clearFx();
+    this.setVenue('jam', 'day');
+    useCourse('jam');
+    this.rig.frame(0, 0);
     this.rider.applyLoadout(this.save.loadout);
     this.rig.setMode('garage');
     this.screens.garage(this.save.loadout);
   }
   closeGarage() {
     this.persist();
-    this.buildDemo();
     this.computeSpeedBand();
     this.toMenu();
   }
 
   startSession(mode: Mode, arg?: number | string) {
     this.audio.unlock();
-    if (!this.save.tutorialDone) {
-      this.state = 'tutorial';
-      this.screens.tutorial(() => this.startSession(mode, arg));
-      return;
-    }
     const lvl = levelForXp(this.save.xp).level;
     const s: Session = {
       mode, attempts: Infinity, attempt: 0, results: [], totals: [], mem: newSessionMemory(this.save.signatures),
-      cond: { wind: 0, snowSpeed: 1 }, startedLevel: lvl,
+      cond: { wind: 0, snowSpeed: 1 }, news: [], xp: 0,
     };
-    if (mode === 'jam') {
+    if (mode === 'line') s.line = new LineGame(this.bot !== null ? 7 : Date.now() >>> 0);
+    else if (mode === 'jam') {
       s.attempts = 4;
       const R = rng(Date.now() & 0xffff);
       const base = 7000 + Math.min(14, lvl) * 1500;
@@ -325,6 +350,11 @@ export class Game {
     }
     this.session = s;
     this.sick = mode === 'free' ? 20 : 10;
+    this.rig.frame(0, 0);
+    this.demo = null;
+    this.clearFx();
+    if (mode === 'line') this.setVenue('line', s.line!.stage.mood);
+    else this.setVenue('jam', mode === 'jam' ? 'night' : mode === 'attack' ? ATTACK_MOODS[s.level! - 1] : mode === 'daily' ? this.dailyInfo().mood : 'day');
     this.screens.clear();
     this.startAttempt();
   }
@@ -333,7 +363,7 @@ export class Game {
     const s = this.session!;
     s.attempt++;
     const st = this.stats(s.boardOverride);
-    const run = new RunSim(st.board, st.response, s.cond);
+    const run = new RunSim(st.board, st.response, s.cond, !!s.line);
     this.run = run;
     this.state = 'run';
     this.pendingScore = null;
@@ -348,16 +378,24 @@ export class Game {
     const loadoutRide = { ...this.save.loadout };
     if (s.boardOverride) loadoutRide.board = s.boardOverride;
     this.rider.applyLoadout(loadoutRide);
-    this.particles.clear();
+    this.clearFx();
+    this.megaReady = false; this.wiped = false;
     this.rig.setMode('follow', true);
     this.timeScale = 1; this.slowTimer = 0; this.deckSlow = false; this.huckKick = 0; this.hud.slowMo(false);
     this.hud.setMode(this.modeName(), this.modeSub());
     const total = Number.isFinite(s.attempts) ? `ATTEMPT ${s.attempt} / ${s.attempts}` : `RUN ${s.attempt}`;
     let sub = 'Hop on orange · huck on blue';
+    this.hud.setLine(!!s.line);
+    this.hud.mega(false);
     if (s.mode === 'challenge') sub = challengeById(s.challengeId!)!.desc;
     if (s.mode === 'daily') sub = this.dailyInfo().desc;
     if (s.mode === 'attack') { const L = SCORE_ATTACK[s.level! - 1]; sub = `Target ${fmt(L.target)} · ${fmt(sum(s.totals))} so far`; }
-    this.hud.readyBanner(total, 'DROP IN', sub);
+    if (s.line) {
+      this.hud.readyBanner(this.rival ? `Beat ${this.rival.name}: ${fmt(this.rival.score)}` : '3 lives · endless knuckles', 'FULL SEND', sub);
+      this.showCall();
+      this.line.spawn(s.line.spawn(1));
+      this.audio.musicStage(0);
+    } else this.hud.readyBanner(total, 'DROP IN', sub);
     this.audio.playMusic('run');
     this.audio.musicIntensity(0.4 + this.sick / 200);
     this.hud.sickMeter(this.sick);
@@ -365,10 +403,11 @@ export class Game {
 
   private modeName() {
     const s = this.session!;
-    return { jam: 'BIG AIR JAM', attack: `SCORE ATTACK ${s.level ?? ''}`, challenge: 'CHALLENGE', free: 'FREE RIDE', daily: 'DAILY HUCK' }[s.mode];
+    return { line: 'FULL SEND', jam: 'BIG AIR JAM', attack: `SCORE ATTACK ${s.level ?? ''}`, challenge: 'CHALLENGE', free: 'FREE RIDE', daily: 'DAILY HUCK' }[s.mode];
   }
   private modeSub() {
     const s = this.session!;
+    if (s.line) { const g = s.line.stage; return `Stage ${g.index + 1} · ${g.name}`; }
     if (s.mode === 'jam') return `Run ${s.attempt}/${s.attempts} · ${fmt(this.jamTotal(s))}`;
     if (s.mode === 'attack') { const L = SCORE_ATTACK[s.level! - 1]; return `Run ${s.attempt}/${s.attempts} · ${fmt(sum(s.totals))} / ${fmt(L.target)}`; }
     if (s.mode === 'challenge') return challengeById(s.challengeId!)!.name;
@@ -392,7 +431,7 @@ export class Game {
     this.audio.stopRide();
     this.screens.pause(
       () => { this.screens.clear(); this.state = 'run'; this.input.reset(); this.input.setMode(this.run?.airborne ? 'air' : 'ground'); this.last = performance.now(); },
-      () => { this.session!.attempt--; this.startAttempt(); },
+      () => { if (this.session!.line) this.startSession('line'); else { this.session!.attempt--; this.startAttempt(); } },
       () => this.toMenu(),
     );
   }
@@ -412,7 +451,7 @@ export class Game {
 
     switch (this.state) {
       case 'run': this.updateRun(dt, inp); break;
-      case 'menu': case 'tutorial': this.updateDemo(dt); break;
+      case 'menu': this.updateDemo(dt); break;
       case 'garage': this.updateGarage(dt); break;
       case 'results': case 'summary':
         this.updateIdleRider(dt);
@@ -422,11 +461,11 @@ export class Game {
       case 'paused': break;
     }
     this.particles.update(dt);
-    this.venue.update(dt, this.t, this.rig.cam, this.sick / 100);
-    // shadow follows the rider
+    this.trailNose.update(dt); this.trailTail.update(dt); this.track.update(dt);
     const rp = this.rider.root.position;
-    this.venue.sun.position.set(rp.x - 30, rp.y + 60, rp.z - 20);
-    this.venue.sun.target.position.copy(rp);
+    if (this.venue.group.visible) this.venue.update(dt, this.t, this.sick / 100);
+    if (this.line.group.visible) this.line.update(dt, this.t, rp.z, this.sky.lamps, this.sick / 100);
+    this.sky.update(dt, this.t, this.rig.cam, rp);
     this.renderer.render(this.scene, this.rig.cam);
     // test hook: freeze on a condition so automated screenshots can catch exact moments
     const w = window as unknown as { __freeze?: (r: RunSim) => boolean; __frozen?: boolean };
@@ -441,28 +480,31 @@ export class Game {
     this.frameTimes.length = 0;
     const maxPR = Math.min(window.devicePixelRatio || 1, 2);
     if (avg > 0.024 && this.pixelRatio > 1) { this.pixelRatio = Math.max(1, this.pixelRatio - 0.25); this.resize(); }
-    else if (avg > 0.03 && this.pixelRatio <= 1 && this.renderer.shadowMap.enabled) { this.renderer.shadowMap.enabled = false; this.particles.scale = 0.5; }
+    else if (avg > 0.03 && this.pixelRatio <= 1 && this.sky.sun.castShadow) { this.sky.sun.castShadow = false; this.particles.scale = 0.5; }
     else if (avg < 0.0135 && this.pixelRatio < maxPR) { this.pixelRatio = Math.min(maxPR, this.pixelRatio + 0.25); this.resize(); }
   }
 
   private updateRun(dt: number, inp: InputState) {
     const run = this.run!;
     if (this.bot !== null) {
-      const p = DEMO_SCRIPTS[this.bot](run.t, run.phys.pos.z, run.tricks.airTime, run.hopAir ? 'hop' : run.phase);
-      inp = { ...inp, x: p.x ?? 0, y: p.y ?? 0, pop: !!p.pop, grab: (p.grab as GrabId) ?? null, tweak: p.tweak ?? 0 };
+      inp = { ...inp };
+      autopilot(run, PILOT_TRICKS[(this.bot + run.knuckle) % PILOT_TRICKS.length], inp, this.pilotX);
     }
-    // slow-motion dip
+    const L = this.session!.line, stage = L?.stage;
+    const pace = stage?.pace ?? 1, deckTime = stage?.deck ?? DECK_TIME;
     // Knuckle time: the deck (hop, load, huck) plays in slow motion, then snaps back at takeoff.
     const z0 = run.phys.pos.z;
     const deckSlow = (run.phase === 'ride' || run.hopAir) && z0 > COURSE.slowStartZ && z0 < COURSE.landingStartZ && run.phys.speed > 6;
     if (deckSlow !== this.deckSlow) { this.deckSlow = deckSlow; this.hud.slowMo(deckSlow); this.audio.slowMo(deckSlow); }
     if (this.slowTimer > 0) { this.slowTimer -= dt; this.timeScale += (0.4 - this.timeScale) * Math.min(1, dt * 12); }
-    else if (deckSlow) this.timeScale += (DECK_TIME - this.timeScale) * Math.min(1, dt * 7);
+    else if (deckSlow) this.timeScale += (deckTime - this.timeScale) * Math.min(1, dt * 7);
     else {
       // the long in-run plays a touch fast so the wait for the knuckle stays short
-      const cruise = run.phase === 'ride' && z0 < COURSE.slowStartZ ? INRUN_TIME : 1;
+      const cruise = run.phase === 'ride' && z0 < LOCAL.slowStartZ ? INRUN_TIME : pace;
       this.timeScale += (cruise - this.timeScale) * Math.min(1, dt * (this.timeScale < cruise ? 9 : 4));
     }
+    // a loaded pop with a full meter goes off as a MEGA HUCK
+    if (run.phase === 'ride') run.phys.mega = this.megaReady && run.phys.loading;
     this.acc += dt * this.timeScale;
     // Slow motion shrinks the step instead of skipping steps, so it stays smooth at any frame rate.
     const stepDt = SIM_DT * Math.min(1, Math.max(0.2, this.timeScale));
@@ -475,6 +517,8 @@ export class Game {
       this.handleEvents();
       if (this.state !== 'run') return;
     }
+    if (L) this.rideThrough(run, L);
+    if (run.endless && run.phase === 'crash' && !run.lastLife && run.phaseT > 0.95 && !this.wiped) { this.wiped = true; this.hud.wipe(); }
     this.input.setMode(run.airborne ? 'air' : run.phase === 'ride' || run.phase === 'ready' || run.hopAir ? 'ground' : 'off');
     this.syncRider(run.pos, run.quat, run.pose);
     this.runFx(dt, run);
@@ -503,9 +547,13 @@ export class Game {
 
   private runFx(dt: number, run: RunSim) {
     const ph = run.phys;
-    if (!ph.grounded || run.phase === 'ready') return;
-    if (run.phase === 'crash') return;
+    this.airTrail(run);
+    const hag = ph.pos.y - groundY(ph.pos.x, ph.pos.z);
+    const { yawErr, flipErr } = run.tricks.landingErrors();
+    this.marker.update(run.airborne, run.pos, run.landingPoint, hag, run.tricks.neutralTime > 0.12 && yawErr < 20 && flipErr < 25);
+    if (!ph.grounded || run.phase === 'ready' || run.phase === 'crash') { this.track.lift(); return; }
     const sp = ph.speed;
+    this.groundTrack(run);
     const turn = Math.abs(ph.turnRate);
     const rate = (turn * sp * 3 + sp * 0.4 + (ph.loading ? 10 : 0)) * dt;
     this.hopFx += rate;
@@ -516,6 +564,147 @@ export class Game {
       const v = new THREE.Vector3(ph.vel.x * 0.3 - Math.cos(ph.heading) * side * turn * 2.4, 1.2, ph.vel.z * 0.3 + Math.sin(ph.heading) * side * turn * 2.4);
       this.particles.emit(p, v, 1.6, n, { life: 0.7, size: 0.32, grav: 4 });
     }
+  }
+
+  /** Two ribbons off the tips of the board: the shape of the spin, drawn in the air. */
+  private airTrail(run: RunSim) {
+    if (!run.airborne) { this.trailNose.lift(); this.trailTail.lift(); return; }
+    const c = TRAIL[run.phys.mega ? 3 : sickTier(this.sick).tier];
+    const b = this.rider.boardGroup, at = (x: number) => b.localToWorld(new THREE.Vector3(x, 0, 0));
+    this.trailNose.color.set(c); this.trailTail.color.set(c);
+    const wide = run.phys.mega ? 0.42 : 0.6;
+    this.trailNose.add(at(0.78), at(wide)); this.trailTail.add(at(-0.78), at(-wide));
+  }
+
+  private groundTrack(run: RunSim) {
+    const p = run.phys.pos, h = run.phys.heading, w = 0.08 + Math.min(0.2, Math.abs(run.phys.turnRate) * 0.1);
+    const at = (s: number) => { const x = p.x + Math.cos(h) * w * s, z = p.z - Math.sin(h) * w * s; return new THREE.Vector3(x, groundY(x, z) + 0.035, z); };
+    this.track.add(at(-1), at(1));
+  }
+
+  // ------------------------------------------------------------------ FULL SEND
+  private showCall() {
+    const c = this.session!.line!.call;
+    this.hud.call(c.label, this.touch ? c.touch : c.keys);
+  }
+
+  /** Letters, snowmen and snowcats on the approach. */
+  private rideThrough(run: RunSim, L: LineGame) {
+    this.pilotX = L.pickups.find(p => p.kind === 'letter' && !p.taken && p.z > run.pos.z)?.x ?? 0;
+    if (run.phase !== 'ride' && run.phase !== 'landed') return;
+    const at = run.phys.pos;
+    for (const p of L.touch(at.x, at.z, at.y - groundY(at.x, at.z))) {
+      const pos = new THREE.Vector3(p.x, groundY(p.x, p.z) + 1, p.z), fwd = new THREE.Vector3(0, 3, run.phys.vel.z * 0.9);
+      this.line.remove(p);
+      if (p.kind === 'cat') { run.slam('Met the snowcat'); this.particles.emit(pos, fwd, 7, 60, { life: 1, size: 0.5 }); return; }
+      if (p.kind === 'snowman') {
+        const pts = L.smash();
+        this.audio.smash(); this.haptic(15); this.rig.shake(0.18);
+        this.particles.emit(pos, fwd, 7, 46, { life: 0.9, size: 0.5, grav: 9 });
+        this.particles.emit(pos, fwd, 6, 5, { life: 1, size: 0.3, grav: 9, color: [1, 0.48, 0.12] });
+        this.hud.bonus(`+${fmt(pts)}`);
+      } else {
+        const r = L.collect(p.letter!);
+        this.audio.letter(p.letter!); this.haptic(12);
+        this.particles.emit(pos, fwd, 4, 26, { life: 0.8, size: 0.34, color: [0.85, 0.95, 0.29], grav: 3 });
+        if (r.word) {
+          this.audio.stage(); this.hud.doFlash();
+          this.hud.stamp('H-U-C-K!', 'perfect', r.life ? 'extra life' : `+${fmt(r.points)}`);
+        } else this.hud.bonus(`+${fmt(r.points)}`);
+      }
+    }
+  }
+
+  private landOnLine(score: RunScore, L: LineGame, run: RunSim, where: string) {
+    const before = this.sick, mega = run.phys.mega;
+    const r = L.land(score);
+    commitToMemory(this.session!.mem, score);
+    this.session!.results.push(score);
+    this.book(score);
+    // the meter fills slower here than in a jam: it has to be earned over a few knuckles
+    this.sick = mega ? 40 : Math.max(0, Math.min(100, before + Math.round(score.sickDelta * 0.55)));
+    run.phys.mega = false;
+    const notes: string[] = [];
+    if (where) notes.push(where);
+    if (r.chainUsed > 1) notes.push(`×${r.chainUsed} chain`);
+    if (r.callHit) notes.push('×2 judges’ call');
+    if (r.repeat) notes.push('Seen it: half points');
+    this.hud.scorePop(`+${fmt(r.points)}`, [score.trick.name, notes.join(' · ')].filter(Boolean));
+    if (r.callHit) { this.hud.callHit(); this.audio.callHit(); this.audio.announce(pick(LINES.call), true); }
+    else if (r.chain > r.chainUsed) this.audio.chain(r.chain);
+    if (L.best?.points === r.points) this.wantClip = run.t;
+    this.refreshMeter();
+    if (this.sick >= 100 && !this.megaReady) { this.megaReady = true; this.audio.megaReady(); }
+    this.hud.mega(this.megaReady);
+    if (r.stageUp) this.nextStage(L);
+  }
+
+  private wantClip = -1;
+  /** Keep the best huck of the run for the replay on the last screen. */
+  private keepClip(run: RunSim) {
+    if (this.wantClip < 0) return;
+    const t1 = this.wantClip; this.wantClip = -1;
+    const frames = run.frames.filter(f => f.t > t1 - 6.5 && f.t < t1 + 1.4);
+    if (!frames.length) return;
+    let land = frames[frames.length - 1];
+    for (const f of frames) if (f.t <= t1) land = f;
+    this.session!.bestClip = { frames, landing: new THREE.Vector3(land.x, land.y, land.z), knuckle: this.clipKnuckle, endless: true };
+  }
+  private clipKnuckle = 0;
+
+  private nextStage(L: LineGame) {
+    const g = L.stage;
+    this.sky.setMood(g.mood, 3);
+    this.audio.stage(); this.audio.musicStage(g.index);
+    // let the landing have its moment first
+    setTimeout(() => { if (this.state === 'run' && this.session?.line === L) this.hud.stageCard(g.index + 1, g.name); }, 1500);
+  }
+
+  private refreshMeter() {
+    this.hud.sickMeter(this.sick);
+    this.audio.musicIntensity(0.5 + this.sick / 200);
+  }
+
+  private finishLine() {
+    const s = this.session!, L = s.line!;
+    this.keepClip(this.run!);
+    const isBest = L.score > this.save.best.line;
+    if (isBest) this.save.best.line = L.score;
+    this.persist();
+    this.audio.stopRide(); this.audio.gameOver(); this.audio.musicIntensity(0.3);
+    this.audio.announce(pick(LINES.over), true);
+    this.input.setMode('off');
+    this.hud.clearTransient(); this.hud.setLegend(false);
+    const g = L.stage;
+    this.lastResults = () => {
+      this.state = 'summary';
+      useCourse('line', this.run!.knuckle);
+      this.rig.setMode('crash', true);
+      this.hud.show(false);
+      this.totalFill = this.screens.gameOver({
+        score: L.score, best: this.save.best.line, isBest: isBest && L.score > 0, stage: `Stage ${g.index + 1}, ${g.name}`,
+        hucks: L.hucks, chain: L.bestChain, calls: L.calls, snowmen: L.snowmen, bestHuck: L.best, xp: s.xp, news: s.news, rival: this.rival,
+        onAgain: () => this.startSession('line'),
+        onReplay: s.bestClip ? () => this.startReplay(s.bestClip!) : null,
+        onShare: () => this.share(L.score),
+        onMenu: () => this.toMenu(),
+      });
+      this.countUp(L.score);
+    };
+    this.lastResults();
+  }
+
+  /** Sends a link that puts this score up as the one to beat. Returns what the button should say. */
+  private async share(score: number): Promise<string> {
+    const url = new URL(location.origin + location.pathname);
+    url.searchParams.set('beat', String(score));
+    if (this.save.name !== 'YOU') url.searchParams.set('by', this.save.name);
+    const text = `I put down ${fmt(score)} on KNUCKLE HUCK. Beat it.`;
+    try {
+      if (navigator.share) { await navigator.share({ title: 'KNUCKLE HUCK', text, url: url.href }); return ''; }
+      await navigator.clipboard.writeText(`${text} ${url.href}`);
+      return 'Link copied';
+    } catch (e) { return (e as Error).name === 'AbortError' ? '' : 'Could not share'; }
   }
 
   private handleEvents() {
@@ -530,6 +719,25 @@ export class Game {
           this.audio.musicIntensity(0.5 + this.sick / 200);
           break;
         case 'load': this.audio.load(); break;
+        case 'knuckle': {
+          const L = this.session!.line!;
+          this.keepClip(run);
+          const p = L.pass(e.n);
+          if (p.rolled) {
+            this.hud.stamp('NO HUCK', 'bad', p.chainLost > 1 ? `×${p.chainLost} chain lost` : '');
+            this.audio.announce(pick(LINES.noPop));
+            if (p.chainLost > 1) this.audio.chainLost();
+          }
+          if (p.stageUp) this.nextStage(L);
+          this.line.spawn(L.spawn(e.n + 1, run.pos.z));
+          this.showCall();
+          break;
+        }
+        case 'respawn':
+          this.wiped = false;
+          this.rig.setMode('follow', true);
+          this.track.clear();
+          break;
         case 'butter': this.hud.toast('BUTTER', 'pressed into the pop'); break;
         case 'switch':
           this.audio.ui('tap');
@@ -548,6 +756,15 @@ export class Game {
           const miss = q !== 'perfect' && q !== 'none' ? `${Math.abs(e.pop.offset).toFixed(1)} m ${e.pop.offset < 0 ? 'early' : 'late'}` : '';
           this.hud.stamp(txt, cls, e.pop.press === 'nose' ? 'nollie!' : e.pop.press === 'tail' ? 'tail-loaded ollie' : miss);
           const onKnuckle = q !== 'none';
+          if (run.phys.mega) {
+            this.megaReady = false; this.hud.mega(false);
+            this.audio.mega(); this.audio.announce(pick(LINES.mega), true);
+            this.hud.stamp('MEGA HUCK', 'mega'); this.hud.doFlash(); this.rig.shake(0.5);
+            this.huckKick = 1; this.slowTimer = 0.25;
+            this.particles.emit(p, new THREE.Vector3(0, 3, run.phys.vel.z * 0.4), 9, 90, { life: 1.2, size: 0.5, color: [1, 0.35, 0.12] });
+            this.haptic(60);
+            break;
+          }
           if (onKnuckle) { this.huckKick = 0.35 + e.pop.quality * 0.45; this.rig.shake(0.12 + e.pop.quality * 0.14); }
           if (q === 'perfect') { this.slowTimer = 0.22; this.audio.announce(pick(LINES.perfectPop)); this.hud.doFlash(); }
           else if (q === 'early' || q === 'way-early') this.audio.announce(pick(LINES.early));
@@ -592,15 +809,18 @@ export class Game {
           this.particles.emit(p, new THREE.Vector3(run.phys.vel.x * 0.35, 2, run.phys.vel.z * 0.35), 5, 45 + L.impact * 2.5, { life: 0.9, size: 0.42 });
           const score = this.scoreCurrent();
           this.pendingScore = score;
+          const line = this.session!.line;
           const label = { stomped: ['STOMPED!', 'stomped'], clean: ['CLEAN!', 'perfect'], sketchy: ['SKETCHY', 'bad'], crash: ['BAIL', 'crash'] }[L.grade];
-          this.hud.stamp(label[0], label[1], L.zone === 'deck' ? 'knuckled' : L.zone === 'flat' ? 'overshot' : '');
-          if (score) this.hud.scorePop(`+${fmt(score.total)}`);
+          const where = L.zone === 'deck' ? 'Knuckled' : L.zone === 'flat' ? 'Overshot' : '';
+          this.hud.stamp(label[0], label[1], score ? '' : where, true);
           const lines = L.grade === 'stomped' ? LINES.stomped : L.grade === 'clean' ? LINES.clean : L.zone === 'deck' ? LINES.knuckled : L.zone === 'flat' ? LINES.flat : LINES.sketchy;
           this.audio.announce(pick(lines), true);
+          if (score && line) { this.clipKnuckle = run.knuckle; this.landOnLine(score, line, run, where); }
+          else if (score) this.hud.scorePop(`+${fmt(score.total)}`, where ? [where] : []);
           const hype = score ? Math.min(1, 0.25 + score.total / 30000 + (L.grade === 'stomped' ? 0.3 : 0)) : 0.2;
-          this.venue.crowdJump(hype);
+          this.venue.crowdJump(hype); this.line.crowdJump(hype);
           this.audio.cheer(hype);
-          if (sickTier(this.sick + (score?.sickDelta ?? 0)).tier >= 3) {
+          if (!line && sickTier(this.sick + (score?.sickDelta ?? 0)).tier >= 3) {
             this.hud.doFlash();
             for (const s of [-1, 1]) this.particles.emit(new THREE.Vector3(s * 26, profileY(190) + 1, 190), new THREE.Vector3(0, 14, 0), 4, 80, { life: 2.2, size: 0.6, color: s > 0 ? [1, 0.35, 0.12] : [0.85, 0.95, 0.3], grav: 5, drag: 0.6 });
           }
@@ -618,9 +838,20 @@ export class Game {
           this.pendingScore = run.result.trick ? this.scoreCurrent() : null;
           this.haptic(60);
           this.input.setMode('off');
+          const line = this.session!.line;
+          if (line) {
+            const lost = line.chain;
+            const { stageUp } = line.bail(run.pos.z > COURSE.slowStartZ);
+            run.lastLife = line.over;
+            if (lost > 2) this.audio.chainLost();
+            this.sick = Math.max(0, this.sick - 15); this.megaReady = false; run.phys.mega = false;
+            this.hud.mega(false); this.refreshMeter();
+            if (stageUp && !line.over) this.nextStage(line);
+            this.save.totalRuns++;
+          }
           break;
         }
-        case 'done': this.finishAttempt(); return;
+        case 'done': if (this.session!.line) this.finishLine(); else this.finishAttempt(); return;
       }
     }
   }
@@ -631,20 +862,20 @@ export class Game {
     const r = this.run!.result, s = this.session!;
     if (!r.trick || !r.landing) return null;
     const bonus = s.bonusGrab ? { grab: s.bonusGrab, mult: 2 } : undefined;
-    return scoreRun(r.trick, r.landing, r.pop, r.height, s.mem, this.sick, bonus);
+    return scoreRun(r.trick, r.landing, r.pop, r.height, s.mem, this.run!.phys.mega ? 100 : this.sick, bonus);
   }
 
   private updateHud(run: RunSim, inp: InputState) {
     const ph = run.phys;
-    const z = ph.pos.z;
+    const z = ph.pos.z - COURSE.offset, line = this.session!.line;
     this.hud.speed(run.speed, z, run.phase === 'ride' || run.phase === 'ready');
-    this.input.setSwitchAllowed(z < COURSE.deckStartZ - 3);
-    const onDeck = (run.phase === 'ride' || run.hopAir) && z > COURSE.hopZ - 9 && z < COURSE.knuckleZ + 6;
+    this.input.setSwitchAllowed(z < LOCAL.deckStartZ - 3);
+    const onDeck = (run.phase === 'ride' || run.hopAir) && z > LOCAL.hopZ - 9 && z < LOCAL.knuckleZ + 6;
     const beat: 'hop' | 'huck' = run.canHop ? 'hop' : 'huck';
     this.hud.timingMeter(z, ph.loading ? ph.charge : 0, onDeck, beat);
-    this.input.setPopLabel(beat === 'hop' && z > COURSE.slowStartZ - 12 ? 'HOP' : 'HUCK', beat === 'hop' && z > COURSE.slowStartZ - 12 ? 'tap on orange' : 'hold · release');
+    this.input.setPopLabel(beat === 'hop' && z > LOCAL.slowStartZ - 12 ? 'HOP' : 'HUCK', beat === 'hop' && z > LOCAL.slowStartZ - 12 ? 'tap on orange' : 'hold · release');
     if (onDeck) {
-      const d = z - (beat === 'hop' ? COURSE.hopZ : COURSE.knuckleZ), ad = Math.abs(d);
+      const d = z - (beat === 'hop' ? LOCAL.hopZ : LOCAL.knuckleZ), ad = Math.abs(d);
       const [pw, gw] = beat === 'hop' ? [1.5, 3.2] : [1.6, 3.6];
       this.input.setPopFeedback(ph.loading ? ph.charge : 0, ad <= pw ? 'perfect' : ad <= gw ? 'good' : d > gw ? 'late' : 'early');
     } else this.input.setPopFeedback(ph.loading ? ph.charge : 0, 'none');
@@ -675,16 +906,17 @@ export class Game {
       this.hud.trickLive('', [], 1, false);
       this.hud.landIndicator(0, 0, false, true, '');
     }
-    this.hud.setMode(this.modeName(), this.modeSub());
+    this.hud.setMode(line ? fmt(line.score) : this.modeName(), this.modeSub());
+    if (line) this.hud.lineState(line);
     // contextual hints for new riders
     if (this.save.settings.showTutorialHints && this.save.totalRuns < 6) {
       let h = '';
       const keys = !this.touch;
-      if (run.phase === 'ride' && z < 40) h = keys ? '<b>← →</b> steer · <b>↑</b> tuck for speed' : 'Drag the <b>left side</b> to steer · up to tuck';
-      else if (run.canHop && z > COURSE.slowStartZ - 6) h = keys ? '<b>TAP SPACE</b> on the orange line to hop' : '<b>TAP</b> on the orange line to hop';
+      if (run.phase === 'ride' && z < 40 && !run.knuckle) h = keys ? '<b>← →</b> steer · <b>↑</b> tuck for speed' : 'Drag the <b>left side</b> to steer · up to tuck';
+      else if (run.canHop && z > LOCAL.slowStartZ - 6) h = keys ? '<b>TAP SPACE</b> on the orange line to hop' : '<b>TAP</b> on the orange line to hop';
       else if (run.hopAir) h = keys ? 'Now <b>HOLD SPACE</b>…' : 'Now <b>HOLD</b>…';
-      else if (run.phase === 'ride' && z >= COURSE.hopEndZ && !ph.loading && z < COURSE.knuckleZ - 1) h = keys ? '<b>HOLD SPACE</b> to load the huck' : '<b>HOLD</b> to load the huck';
-      else if (run.phase === 'ride' && ph.loading && z > COURSE.knuckleZ - 5) h = '<b>RELEASE</b> on the blue line!';
+      else if (run.phase === 'ride' && z >= LOCAL.hopEndZ && !ph.loading && z < LOCAL.knuckleZ - 1) h = keys ? '<b>HOLD SPACE</b> to load the huck' : '<b>HOLD</b> to load the huck';
+      else if (run.phase === 'ride' && ph.loading && z > LOCAL.knuckleZ - 5) h = '<b>RELEASE</b> on the blue line!';
       else if (run.airborne && run.tricks.airTime < 1.2) h = keys ? '<b>Arrows</b> spin/flip · <b>J U O P L I K</b> grab' : '<b>Stick</b> = spin/flip · <b>wheel</b> = grab';
       else if (run.airborne && ph.vel.y < 0 && run.tricks.neutralTime < 0.1) h = '<b>LET GO</b> of everything to land';
       this.hud.setHint(h);
@@ -693,10 +925,40 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ end of attempt
+  /** Everything one huck does to the save: counts, personal best, XP, challenges and unlocks. */
+  private book(score: RunScore | null) {
+    const s = this.session!, total = score?.total ?? 0;
+    const before = JSON.parse(JSON.stringify(this.save)) as SaveData;
+    this.save.totalRuns++;
+    if (score && score.landing.grade !== 'crash') {
+      this.save.totalLanded++;
+      if (!this.save.signatures.includes(score.trick.signature)) this.save.signatures.push(score.trick.signature);
+    }
+    const pb = !!score && total > 0 && (!this.save.bestTrick || total > this.save.bestTrick.score);
+    if (pb) this.save.bestTrick = { name: score!.trick.name, score: total };
+    const xpGain = Math.round(total / 8) + 60;
+    this.save.xp += xpGain;
+    const newly: string[] = [];
+    if (score) {
+      const hist = s.results.slice(0, -1).filter(Boolean) as RunScore[];
+      for (const c of CHALLENGES) {
+        if (this.save.challengesDone.includes(c.id) || !c.test(score, hist)) continue;
+        this.save.challengesDone.push(c.id); newly.push(c.name);
+        const xp = /XP \+(\d+)/.exec(c.reward); if (xp) this.save.xp += Number(xp[1]);
+      }
+    }
+    this.persist();
+    const toasts: [string, string][] = newly.map(n => ['CHALLENGE', n]);
+    const lv = levelForXp(this.save.xp).level;
+    if (lv > levelForXp(before.xp).level) toasts.push(['LEVEL UP', `Level ${lv}`]);
+    for (const u of newlyUnlocked(before, this.save).slice(0, 4)) toasts.push(['UNLOCKED', u]);
+    s.xp += this.save.xp - before.xp;
+    s.news.push(...toasts.map(t => t[0] === 'UNLOCKED' ? t[1] : `${t[0] === 'CHALLENGE' ? 'Challenge: ' : ''}${t[1]}`));
+    return { newly, pb, xpGain, toasts };
+  }
+
   private finishAttempt() {
     const s = this.session!, run = this.run!;
-    const before = JSON.parse(JSON.stringify(this.save)) as SaveData;
-    before.challengesDone = [...this.save.challengesDone];
     const score = this.pendingScore;
     const total = score ? score.total : 0;
     s.results.push(score);
@@ -706,35 +968,10 @@ export class Game {
     else this.sick = Math.max(0, this.sick - 6);
     if (this.sick >= 100 && !this.save.achievements.includes('unreal')) this.save.achievements.push('unreal');
     if (score) commitToMemory(s.mem, score);
-    // Save
-    this.save.totalRuns++;
-    if (score && score.landing.grade !== 'crash') {
-      this.save.totalLanded++;
-      if (!this.save.signatures.includes(score.trick.signature)) this.save.signatures.push(score.trick.signature);
-    }
-    let pb = false;
-    if (score && total > 0 && (!this.save.bestTrick || total > this.save.bestTrick.score)) { this.save.bestTrick = { name: score.trick.name, score: total }; pb = true; }
-    const xpGain = Math.round(total / 8) + 60;
-    this.save.xp += xpGain;
-    // Challenges (any mode)
-    const newly: string[] = [];
-    if (score) {
-      const hist = s.results.slice(0, -1).filter(Boolean) as RunScore[];
-      for (const c of CHALLENGES) {
-        if (this.save.challengesDone.includes(c.id)) continue;
-        if (c.test(score, hist)) {
-          this.save.challengesDone.push(c.id); newly.push(c.name);
-          const xp = /XP \+(\d+)/.exec(c.reward); if (xp) this.save.xp += Number(xp[1]);
-        }
-      }
-    }
     if (s.mode === 'free' && total > this.save.best.free) this.save.best.free = total;
-    this.persist();
-    for (const n of newly) { this.hud.toast('CHALLENGE', n); this.audio.ui('unlock'); }
-    const unlocks = newlyUnlocked(before, this.save);
-    const lvAfter = levelForXp(this.save.xp).level;
-    if (lvAfter > levelForXp(before.xp).level) this.hud.toast('LEVEL UP', `Level ${lvAfter}`);
-    for (const u of unlocks.slice(0, 4)) this.hud.toast('UNLOCKED', u);
+    const { newly, pb, xpGain, toasts } = this.book(score);
+    for (const [t, x] of toasts) this.hud.toast(t, x);
+    if (newly.length) this.audio.ui('unlock');
 
     this.audio.stopRide();
     this.audio.musicIntensity(0.35);
@@ -844,13 +1081,15 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ replay
-  private startReplay() {
-    const run = this.run!;
-    if (!run.frames.length) return;
+  private startReplay(clip: Clip = { frames: this.run!.frames, landing: this.run!.landingPoint, knuckle: 0, endless: false }) {
+    if (!clip.frames.length) return;
+    this.clip = clip;
+    useCourse(clip.endless ? 'line' : 'jam', clip.knuckle);
+    this.clearFx();
     this.state = 'replay';
     this.hud.show(false);
-    this.replay.t = run.frames[0].t + 0.5;
-    this.replay.end = run.frames[run.frames.length - 1].t;
+    this.replay.t = this.replayStart(clip);
+    this.replay.end = clip.frames[clip.frames.length - 1].t;
     this.replay.angle = 0;
     this.rig.setMode(REPLAY_ANGLES[0].mode, true);
     this.replay.ui = this.screens.replayControls(REPLAY_ANGLES[0].label, this.replay.slow,
@@ -858,23 +1097,23 @@ export class Game {
       () => { this.replay.slow = !this.replay.slow; },
       () => this.lastResults?.(),
     );
-    this.particles.clear();
   }
+  private replayStart(c: Clip) { return c.frames[0].t + (c.endless ? 0 : 0.5); }
 
   private updateReplay(dt: number, inp: InputState) {
-    const run = this.run!;
+    const clip = this.clip!;
     const pose = defaultPose();
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), vel = new THREE.Vector3();
-    const f = sampleFrames(run.frames, this.replay.t, pose, pos, quat, vel);
+    const f = sampleFrames(clip.frames, this.replay.t, pose, pos, quat, vel);
     const phase = PHASE_FROM_CODE[f.phase];
     const rate = !this.replay.slow ? 1 : phase === 'air' && f.z > COURSE.knuckleZ - 4 ? 0.35 : f.z > COURSE.slowStartZ && f.z < COURSE.landingStartZ ? 0.5 : 1;
     this.replay.t += dt * rate;
     this.syncRider(pos, quat, pose);
-    this.rig.update(dt * rate, pos, vel, { landing: run.landingPoint, airTime: 1, speed: f.speed });
+    this.rig.update(dt * rate, pos, vel, { landing: clip.landing, airTime: 1, speed: f.speed });
     if (inp.confirm || inp.pause) { this.lastResults?.(); return; }
     if (this.replay.t > this.replay.end + 0.3) {
       // loop to the next angle automatically
-      this.replay.t = run.frames[0].t + 0.5;
+      this.replay.t = this.replayStart(clip);
       this.replay.angle = (this.replay.angle + 1) % REPLAY_ANGLES.length;
       const a = REPLAY_ANGLES[this.replay.angle];
       this.rig.setMode(a.mode, true);
@@ -883,25 +1122,35 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ menu demo / garage
+  /** Behind the menu a scripted rider laps the endless line. */
+  private startDemo() {
+    const st = this.stats();
+    this.demo = { run: new RunSim(st.board, st.response, { wind: 0, snowSpeed: 1 }, true), inp: blankInput(), n: 0, acc: 0 };
+    this.setVenue('line', 'gold');
+    this.rig.setMode('follow', true);
+    const wide = window.innerWidth > window.innerHeight;
+    this.rig.frame(wide ? 0.2 : 0.1, wide ? 0 : -0.25);
+  }
+
   private updateDemo(dt: number) {
-    const D = this.demo;
-    if (!D.frames.length) return;
-    D.t += dt;
-    const end = D.frames[D.frames.length - 1].t;
-    const pose = defaultPose();
-    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), vel = new THREE.Vector3();
-    const f = sampleFrames(D.frames, D.t, pose, pos, quat, vel);
-    this.syncRider(pos, quat, pose);
-    const phase = PHASE_FROM_CODE[f.phase];
-    const cams: CamMode[] = ['replay-broadcast', 'replay-landing', 'replay-follow'];
-    const want = cams[D.cam % cams.length];
-    if (this.rig.mode !== want) this.rig.setMode(want, true);
-    this.rig.update(dt, pos, vel, { speed: f.speed, airTime: 1 });
-    if (phase === 'ride' && f.speed > 4 && Math.random() < 0.5) this.particles.emit(new THREE.Vector3(pos.x, pos.y - 0.8, pos.z), new THREE.Vector3(0, 1, 0), 1.2, 1, { life: 0.5 });
-    if (D.t > end + 0.5) {
-      D.idx++; D.cam++;
-      this.buildDemo();
+    const D = this.demo!;
+    const run = D.run, onDeck = run.phase === 'ride' && run.pos.z > COURSE.slowStartZ && run.pos.z < COURSE.landingStartZ;
+    D.acc = Math.min(0.1, D.acc + dt * (onDeck ? 0.6 : 1));
+    while (D.acc >= SIM_DT) {
+      D.acc -= SIM_DT;
+      autopilot(run, PILOT_TRICKS[D.n % PILOT_TRICKS.length], D.inp);
+      run.step(SIM_DT, D.inp);
+      for (const e of run.events.splice(0)) if (e.type === 'knuckle') {
+        D.n++;
+        if (D.n % 2 === 0) this.sky.setMood((['gold', 'dusk', 'night', 'day'] as const)[(D.n / 2) % 4], 4);
+      }
     }
+    this.syncRider(run.pos, run.quat, run.pose);
+    this.runFx(dt, run);
+    this.marker.update(false, run.pos, run.landingPoint, 0, false);
+    const mode: CamMode = run.airborne ? 'air' : onDeck ? 'deck' : run.phase === 'landed' ? 'land' : 'follow';
+    if (this.rig.mode !== mode) this.rig.setMode(mode);
+    this.rig.update(dt, run.pos, run.vel, { landing: run.landingPoint, airTime: run.tricks.airTime, speed: run.speed });
   }
 
   private updateGarage(dt: number) {
@@ -916,6 +1165,7 @@ export class Game {
   private updateIdleRider(dt: number) {
     const run = this.run;
     if (!run) return;
+    if (run.endless) run.lastLife = true;
     // keep the rider standing where they stopped, celebrating or lying in the snow
     run.step(dt, blankInput());
     this.syncRider(run.pos, run.quat, run.pose);
@@ -925,6 +1175,13 @@ export class Game {
 
 function blankInput(): InputState {
   return { x: 0, y: 0, pop: false, grab: null, tweak: 0, switchStance: false, pause: false, retry: false, confirm: false, source: 'keys' };
+}
+/** Reads a challenge link. Anything malformed is ignored. */
+function readRival() {
+  const q = new URLSearchParams(location.search), score = Math.floor(Number(q.get('beat')));
+  if (!Number.isFinite(score) || score <= 0 || score > 1e9) return null;
+  const name = (q.get('by') ?? '').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 12).toUpperCase();
+  return { name: name || 'A FRIEND', score };
 }
 function sum(a: number[]) { return a.reduce((x, y) => x + y, 0); }
 function nextFrame() { return new Promise<void>(r => requestAnimationFrame(() => r())); }

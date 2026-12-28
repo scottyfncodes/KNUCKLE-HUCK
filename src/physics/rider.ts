@@ -29,6 +29,8 @@ export const PHYS = {
   minAirForTrick: 0.35, // s
   hopImpulse: 2.0,      // m/s: the setup hop on the deck
   reboundPop: 0.13,     // extra pop from a perfectly timed hop
+  megaPop: 1.16,        // MEGA HUCK: harder pop...
+  megaGravity: 0.8,     // ...and a longer float
 };
 
 export interface Vec3 { x: number; y: number; z: number }
@@ -104,6 +106,8 @@ export class RiderPhysics {
   lastHop: HopResult | null = null;
   /** Energy stored by landing the setup hop (0..1). Spent by the next pop. */
   rebound = 0;
+  /** The next pop is a MEGA HUCK (full Sick Meter on the endless line). */
+  mega = false;
   cond: Conditions = { wind: 0, snowSpeed: 1 };
   stats: BoardStats = { pop: 1, flex: 0.5, stability: 0.5, spin: 1, forgiveness: 0.5 };
   /** Set the moment we go airborne */
@@ -251,7 +255,7 @@ export class RiderPhysics {
     const n = groundNormal(this.pos.x, this.pos.z, tmpN);
     const timingMult = res.timing === 'perfect' ? 1.12 : res.timing === 'good' ? 1.0 : res.timing === 'none' ? 0.7 : 0.88;
     const pressMult = res.press === 'tail' ? 1.06 : res.press === 'nose' ? 0.98 : 1;
-    const v = PHYS.popBase * this.stats.pop * (0.3 + 0.7 * this.charge) * timingMult * pressMult * (1 + PHYS.reboundPop * this.rebound);
+    const v = PHYS.popBase * this.stats.pop * (0.3 + 0.7 * this.charge) * timingMult * pressMult * (1 + PHYS.reboundPop * this.rebound) * (this.mega ? PHYS.megaPop : 1);
     this.rebound = 0;
     this.vel.x += n.x * v;
     this.vel.y += n.y * v;
@@ -285,7 +289,7 @@ export class RiderPhysics {
     const P = PHYS;
     this.airTime += dt;
     const prevVy = this.vel.y;
-    this.vel.y -= P.airGravity * dt;
+    this.vel.y -= P.airGravity * (this.mega ? P.megaGravity : 1) * dt;
     const sp = Math.hypot(this.vel.x, this.vel.y, this.vel.z);
     const d = P.drag * 0.7 * sp;
     this.vel.x -= this.vel.x * d * dt;

@@ -42,7 +42,7 @@ export class Input {
   mode: InputMode = 'off';
   private keys = new Set<string>();
   private keyGrabOrder: GrabId[] = [];
-  private edges = { switchStance: false, pause: false, retry: false, confirm: false };
+  private edges = { switchStance: false, pause: false, retry: false, confirm: false, /** a tap can start and end between two frames: it still has to count */ pop: false };
   private stick: StickTouch | null = null;
   private action: { id: number; x: number; y: number } | null = null;
   private padPrev: boolean[] = [];
@@ -124,6 +124,7 @@ export class Input {
         if (tgt.closest('.t-switch')) { this.edges.switchStance = true; continue; }
         if (this.isActionSide(t.clientX) && !this.action) {
           this.action = { id: t.identifier, x: t.clientX, y: t.clientY };
+          if (this.mode !== 'air') this.edges.pop = true;
           this.updateWheel();
         } else if (!this.stick) {
           this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: t.clientX, y: t.clientY };
@@ -198,6 +199,7 @@ export class Input {
       const g = KEY_GRABS[e.code];
       if (g) { this.keyGrabOrder = this.keyGrabOrder.filter(x => x !== g); this.keyGrabOrder.push(g); }
       if (e.code === 'KeyE' || e.code === 'KeyQ') this.edges.switchStance = true;
+      if (e.code === 'Space' && this.mode !== 'off') this.edges.pop = true;
       if (e.code === 'Escape') this.edges.pause = true;
       if (e.code === 'KeyR') this.edges.retry = true;
       if (e.code === 'Enter') this.edges.confirm = true;
@@ -269,9 +271,9 @@ export class Input {
 
     s.x = Math.max(-1, Math.min(1, x));
     s.y = Math.max(-1, Math.min(1, y));
-    s.pop = pop; s.grab = grab; s.tweak = tweak;
+    s.pop = pop || this.edges.pop; s.grab = grab; s.tweak = tweak;
     s.switchStance = this.edges.switchStance; s.pause = this.edges.pause; s.retry = this.edges.retry; s.confirm = this.edges.confirm;
-    this.edges.switchStance = this.edges.pause = this.edges.retry = this.edges.confirm = false;
+    this.edges.pop = this.edges.switchStance = this.edges.pause = this.edges.retry = this.edges.confirm = false;
     return s;
   }
 

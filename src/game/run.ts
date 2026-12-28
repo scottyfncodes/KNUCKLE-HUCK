@@ -4,7 +4,7 @@
  * and records replay frames. Rendering, audio and UI listen to its events.
  */
 import * as THREE from 'three';
-import { COURSE, groundNormal, groundY, halfWidth, slopeAt } from '../physics/course';
+import { COURSE, LINE, featureAt, groundNormal, groundY, halfWidth, slopeAt, useCourse } from '../physics/course';
 import { PHYS, RiderPhysics, type BoardStats, type Conditions, type HopResult, type LandingContact, type PopResult } from '../physics/rider';
 import { TrickController, type GrabId, type HopSetup, type TrickSummary } from '../tricks/tricks';
 import { evaluateLanding, type LandingResult } from '../scoring/scoring';
@@ -25,6 +25,8 @@ export type RunEvent =
   | { type: 'crash'; reason: string }
   | { type: 'switch'; toSwitch: boolean }
   | { type: 'butter' }
+  | { type: 'knuckle'; n: number }   // endless line: a new knuckle is coming up
+  | { type: 'respawn' }              // endless line: back on the board after a bail
   | { type: 'done' };
 
 export interface RunOutcome {
@@ -48,6 +50,11 @@ export interface Frame {
 
 const PH: Record<RunPhase, number> = { ready: 0, ride: 1, air: 2, landed: 3, crash: 4, done: 5 };
 export const PHASE_FROM_CODE: RunPhase[] = ['ready', 'ride', 'air', 'landed', 'crash', 'done'];
+
+/** Endless line: cruising speed into every deck (m/s), and how far tuck / speed check can bend it. */
+const LINE_SPEED = { cruise: 17.2, tuck: 1.3, brake: 1.6 };
+/** Endless line: how long you stay down after a bail, in seconds. */
+const BAIL_TIME = 1.15;
 
 const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
 
@@ -94,15 +101,19 @@ export class RunSim {
   /** Predicted landing point (for camera) */
   landingPoint = new THREE.Vector3();
 
-  constructor(stats: BoardStats, response: number, cond: Conditions, startSwitch = false) {
+  /** Endless line: which knuckle is next. */
+  knuckle = 0;
+  /** Endless line: this bail ends the run instead of respawning. */
+  lastLife = false;
+
+  constructor(stats: BoardStats, response: number, cond: Conditions, readonly endless = false) {
+    useCourse(endless ? 'line' : 'jam', 0);
     this.stats = stats;
     this.phys.stats = stats;
     this.phys.cond = cond;
     this.tricks.stats = { spin: stats.spin, response };
     this.phys.reset(0);
     this.phys.speed = 0;
-    this.switchStance = startSwitch;
-    this.groundSpin = this.groundSpinTarget = startSwitch ? Math.PI : 0;
     this.computeTransform();
   }
 
@@ -116,11 +127,12 @@ export class RunSim {
   drop() {
     if (this.phase !== 'ready') return;
     this.phase = 'ride'; this.phaseT = 0;
-    this.phys.speed = 2.4;
+    this.phys.speed = this.endless ? 8 : 2.4;
     this.events.push({ type: 'drop' });
   }
 
   step(dt: number, inp: InputState) {
+    useCourse(this.endless ? 'line' : 'jam', this.knuckle);
     this.t += dt; this.phaseT += dt; this.dt = dt;
     const P = this.pose;
     P.time = this.t;
@@ -147,8 +159,52 @@ export class RunSim {
     P.wave = Math.max(0, P.wave - dt * 3);
   }
 
+  /** Endless line: the next knuckle becomes "the" knuckle once the last landing runs out. */
+  private nextKnuckle() {
+    const n = featureAt(this.phys.pos.z);
+    if (n === this.knuckle) return;
+    this.knuckle = n;
+    useCourse('line', n);
+    this.hopDone = false; this.hadMainAir = false; this.hopSetup = null; this.butterTime = 0;
+    this.phys.lastPop = null; this.phys.lastHop = null; this.phys.rebound = 0;
+    this.events.push({ type: 'knuckle', n });
+  }
+
+  /** Endless line: hold a steady pace into the deck, run straight when you let go, and stay between the fences. */
+  private assistLine(dt: number, inp: InputState) {
+    const ph = this.phys, local = ph.pos.z - COURSE.offset;
+    if (local > 12 && local < COURSE.knuckleZ - COURSE.offset) {
+      const target = LINE_SPEED.cruise + Math.max(0, inp.y) * LINE_SPEED.tuck - Math.max(0, -inp.y) * LINE_SPEED.brake;
+      if (ph.speed > target || local > 30) ph.speed += (target - ph.speed) * Math.min(1, dt * 1.6);
+    }
+    if (Math.abs(inp.x) < 0.05) ph.heading *= Math.exp(-dt * 3.5);
+    const lim = halfWidth(ph.pos.z) - 0.7;
+    if (Math.abs(ph.pos.x) > lim) { ph.pos.x = Math.sign(ph.pos.x) * lim; if (ph.heading * ph.pos.x > 0) ph.heading *= Math.exp(-dt * 14); }
+  }
+
+  /** Something solid was in the way. */
+  slam(reason: string) { if (this.phase === 'ride' || this.phase === 'landed') this.miss(reason); }
+
+  private respawn() {
+    const ph = this.phys;
+    // Bails on the jump roll into the next approach; bails on the approach carry on just past whatever got hit.
+    const local = this.crash.pos.z - COURSE.offset;
+    const z = local > COURSE.slowStartZ - COURSE.offset ? LINE.start + this.knuckle * LINE.period + 5 : Math.max(ph.pos.z, this.crash.pos.z) + 5;
+    ph.reset(0);
+    ph.pos = { x: 0, y: groundY(0, z), z };
+    ph.speed = 15;
+    this.pitch = Math.atan(-slopeAt(z)); this.roll = 0; this.landFlex = 0;
+    this.switchStance = false; this.groundSpin = this.groundSpinTarget = 0;
+    this.pose = defaultPose();
+    this.hopAir = false; this.hopDone = false; this.hadMainAir = false;
+    this.phase = 'ride'; this.phaseT = 0;
+    this.nextKnuckle();
+    this.events.push({ type: 'respawn' });
+  }
+
   private stepRide(dt: number, inp: InputState) {
     const ph = this.phys, P = this.pose;
+    if (this.endless) { this.nextKnuckle(); this.assistLine(dt, inp); }
     const onInrun = ph.pos.z < COURSE.deckStartZ - 6;
     const press = onInrun ? 0 : inp.y;
     const tuck = onInrun ? Math.max(0, inp.y) : 0;
@@ -192,6 +248,7 @@ export class RunSim {
       this.beginAir(ph.lastPop !== null);
       return;
     }
+    if (this.endless) return; // the line never strands you
     // out of bounds / stalled
     if (Math.abs(ph.pos.x) > halfWidth(ph.pos.z) + 5) { this.miss('Missed the feature'); return; }
     if (ph.speed < 1.2) { this.stall += dt; if (this.stall > 1.5) { this.miss('Ran out of speed'); return; } } else this.stall = 0;
@@ -262,13 +319,23 @@ export class RunSim {
     this.airHeading = ph.heading;
     this.wasGrab = null;
     this.predictLanding();
+    if (this.endless) this.aimLanding();
+  }
+
+  /** Endless line: a bigger pop means more air, never an overshoot. Trims forward speed until the arc ends on the slope. */
+  private aimLanding() {
+    const ph = this.phys, z0 = ph.pos.z, far = 159 + COURSE.offset;
+    for (let i = 0; i < 4 && this.landingPoint.z > far; i++) {
+      ph.vel.z *= (far - z0) / (this.landingPoint.z - z0);
+      this.predictLanding();
+    }
   }
 
   private predictLanding() {
     // simple ballistic prediction for the camera
     const p = { ...this.phys.pos }, v = { ...this.phys.vel };
     for (let i = 0; i < 400; i++) {
-      v.y -= PHYS.airGravity / 60; p.x += v.x / 60; p.y += v.y / 60; p.z += v.z / 60;
+      v.y -= PHYS.airGravity * (this.phys.mega ? PHYS.megaGravity : 1) / 60; p.x += v.x / 60; p.y += v.y / 60; p.z += v.z / 60;
       if (p.y <= groundY(p.x, p.z)) break;
     }
     this.landingPoint.set(p.x, groundY(p.x, p.z), p.z);
@@ -281,6 +348,10 @@ export class RunSim {
     if (tr.grab && tr.grab !== this.wasGrab) this.events.push({ type: 'grab', id: tr.grab });
     this.wasGrab = tr.grab;
     const c = ph.stepAir(dt);
+    if (this.endless) {
+      const lim = halfWidth(ph.pos.z) - 1;
+      if (Math.abs(ph.pos.x) > lim) { ph.pos.x = Math.sign(ph.pos.x) * lim; ph.vel.x = 0; }
+    }
 
     // pose in the air
     const gy = groundY(ph.pos.x, ph.pos.z);
@@ -335,6 +406,7 @@ export class RunSim {
 
   private stepLanded(dt: number) {
     const ph = this.phys, P = this.pose;
+    if (this.endless && this.phaseT > 0.4 && this.phase === 'landed') { this.phase = 'ride'; this.phaseT = 0; return; }
     const braking = ph.pos.z > COURSE.outrunZ + 12 || this.phaseT > 1.6;
     ph.stepGround(dt, { steer: braking ? 0.25 : 0, press: 0, load: false });
     if (braking) ph.speed = Math.max(0.6, ph.speed - dt * 7);
@@ -388,6 +460,7 @@ export class RunSim {
     this.vel.copy(c.vel);
     P.flail = Math.max(0.15, 1 - this.phaseT * 0.45);
     P.grab = null; P.grabBlend = 0; P.crouch = 0.3; P.extend = 0; P.wave = 0;
+    if (this.endless && !this.lastLife && this.phase === 'crash') { if (this.phaseT > BAIL_TIME) this.respawn(); return; }
     if (this.phase === 'crash' && this.phaseT > 2.3) { this.phase = 'done'; this.events.push({ type: 'done' }); }
     // keep physics position in sync for camera
     this.phys.pos.x = c.pos.x; this.phys.pos.y = c.pos.y; this.phys.pos.z = c.pos.z;
@@ -456,6 +529,8 @@ export class RunSim {
       armsOut: P.armsOut, flail: P.flail, look: P.look, flex: P.flex, press: P.press, extend: P.extend, wave: P.wave,
       phase: PH[this.phase], speed: this.speed, vx: this.vel.x, vy: this.vel.y, vz: this.vel.z,
     });
+    // an endless run only needs enough history for a replay of the last huck
+    if (this.endless && this.frames.length > 2400) this.frames.splice(0, 1200);
   }
 }
 

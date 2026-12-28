@@ -9,13 +9,25 @@ An arcade snowboarding game about one thing: hitting the knuckle of a massive Bi
 - **Keyboard:** arrows/WASD, tap `Space` to hop, hold & release `Space` to huck, `E` switch stance, grabs `J` indy · `U` mute · `O` melon · `P` method · `L` stalefish · `I` nose · `K` tail, `Shift` tweak, `Esc` pause, `Enter`/`R` next run.
 - **Gamepad:** left stick, `A` pop; in the air `X/Y/B/A/LB/RB/LT` grab, `RT` tweak.
 
-Modes: **Big Air Jam** (4 attempts, best two different tricks count, vs. a field of rivals), **Score Attack** (6 levels), **Trick Challenges** (15), **Free Ride**, **Daily Huck** (date-seeded setup: loaner board, wind, snow speed, bonus grab).
+### Full Send
+
+The headline mode: one endless line, knuckle after knuckle, three lives.
+
+- **Chain:** every clean trick you have not just done adds a link and multiplies the next score, up to ×10. A bail or rolling a knuckle without hucking drops it to ×1.
+- **Judges' call:** each knuckle they ask for something. Land it for double points and an extra link.
+- **On the approach:** smash snowmen for points, collect H-U-C-K for a life, stay out of the snowcat's way.
+- **MEGA HUCK:** fill the Sick Meter and the next pop goes much bigger, at the top score multiplier.
+- **Stages:** every four knuckles the light changes (Bluebird, Golden Hour, Last Chair, Night Session, Whiteout), the slow motion gets shorter and the judges get pickier.
+- **Challenge a friend:** the end screen shares a link (`?beat=SCORE&by=NAME`) that sets your score as their target. Scores in links are not verified.
+
+Other modes: **Big Air Jam** (4 attempts, best two different tricks count, vs. a field of rivals), **Score Attack** (6 levels), **Trick Challenges** (15), **Free Ride**, **Daily Huck** (date-seeded setup: loaner board, wind, snow speed, bonus grab).
 
 ## Develop
 
 ```bash
 npm install
 npm run dev      # vite dev server
+npm test         # headless checks of the endless line: course, ride and rules
 npm run build    # type-check + production build to dist/ (includes offline service worker)
 ```
 
@@ -31,11 +43,15 @@ Vite + TypeScript + Three.js. No image or audio assets — textures, venue, ride
 | Rider physics | `src/physics/rider.ts` | Grounded carving with gravity, friction, scrub and drag; a ballistic test each step lets the convex knuckle launch you on its own; pop impulse along the surface normal scaled by charge and timing. |
 | Trick controller | `src/tricks/tricks.ts` | Integrated spin/flip with arcade "commit" assist, grab chains, tweaks, late detection, switch, nollie, naming (Cab, Rodeo, Cork, Misty, Double…). |
 | Scoring + Sick Meter | `src/scoring/scoring.ts` | Amplitude, Difficulty, Style, Creativity, Progression × Execution × Combo × Sick. Landing evaluation (impact, rotation error, prep, zone). |
-| Run state machine | `src/game/run.ts` | One attempt: ready → ride → air → landed/crash. Produces rider transform + pose, records replay frames. Pure simulation, no rendering. |
+| Full Send rules | `src/game/line.ts` | Lives, chain, judges' calls, stages, pickups. Pure logic, covered by `npm test`. |
+| Scripted rider | `src/game/autopilot.ts` | Rides the line behind the menu, for `?bot=` and in the tests. |
+| Run state machine | `src/game/run.ts` | One attempt: ready → ride → air → landed/crash. On the endless line it rolls on to the next knuckle or respawns. Produces rider transform + pose, records replay frames. Pure simulation, no rendering. |
 | Orchestration / modes | `src/game/game.ts` | Fixed 120 Hz sim, events → audio/HUD/FX, sessions, persistence, replays, menu demo, adaptive quality. |
 | Rider | `src/render/riderModel.ts` | Procedural puppet with 2-bone IK legs/arms; grabs move hands to real points on the board, tweaks rotate the board about the centre of mass. |
 | Camera | `src/render/camera.ts` | Approach, launch, air, landing, crash, and 4 replay angles. |
-| Venue | `src/render/environment.ts` | Aspen-inspired Big Air venue: terrain, dye lines, mountains, trees, start tower, fences, banners, judges tower, crowd, chairlift, snowfall. |
+| Venue | `src/render/environment.ts` | Aspen-inspired Big Air venue: terrain, dye lines, mountains, trees, start tower, fences, banners, judges tower, crowd, chairlift. |
+| Endless mountain | `src/render/lineVenue.ts` | One 160 m segment cloned four times and leapfrogged ahead of the rider, plus the pickups. |
+| Sky and light | `src/render/atmosphere.ts` | Five moods that cross-fade: sky, sun, fog, stars, aurora, snowfall, floodlights. |
 | Input | `src/input/input.ts` | Touch (floating stick, pop button, grab wheel), keyboard, gamepad → one state. |
 | Audio | `src/audio/audio.ts` | WebAudio synthesis for snow, pops, landings, crowd; generative soundtrack; Web Speech announcer with captions. |
 | UI | `src/ui/*` | HUD and screens in plain DOM/CSS. |

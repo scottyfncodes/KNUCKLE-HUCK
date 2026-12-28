@@ -15,12 +15,11 @@ export interface SaveData {
   achievements: string[];
   signatures: string[];
   bestTrick: { name: string; score: number } | null;
-  best: { jam: number; attack: number; free: number };
+  best: { jam: number; attack: number; free: number; line: number };
   attackLevel: number;          // highest unlocked score-attack level
   daily: Record<string, number>; // date -> best
   totalRuns: number;
   totalLanded: number;
-  tutorialDone: boolean;
   settings: Settings;
   jamHistory: { date: string; score: number; place: number }[];
 }
@@ -30,8 +29,7 @@ const KEY = 'knucklehuck.save.v1';
 export function defaultSave(): SaveData {
   return {
     version: 1, name: 'YOU', xp: 0, loadout: { ...DEFAULT_LOADOUT }, challengesDone: [], achievements: [], signatures: [],
-    bestTrick: null, best: { jam: 0, attack: 0, free: 0 }, attackLevel: 1, daily: {}, totalRuns: 0, totalLanded: 0,
-    tutorialDone: false,
+    bestTrick: null, best: { jam: 0, attack: 0, free: 0, line: 0 }, attackLevel: 1, daily: {}, totalRuns: 0, totalLanded: 0,
     settings: { master: 0.8, music: 0.55, sfx: 0.9, announcer: true, voice: true, quality: 'auto', haptics: true, showTutorialHints: true, leftHanded: false },
     jamHistory: [],
   };
