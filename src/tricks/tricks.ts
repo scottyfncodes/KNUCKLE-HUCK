@@ -48,7 +48,9 @@ export interface TrickSummary {
   /** The setup hop on the deck before the knuckle. */
   hop: HopSetup | null;
   airTime: number;
-  signature: string;    // used for repetition detection
+  signature: string;    // the exact trick: direction, stance, rotation and grabs
+  /** What the judges compare for a repeat: how far it spun and flipped, whatever the grab, direction or stance. With no rotation the grabs are the trick. */
+  rotation: string;
 }
 
 export interface HopSetup { timing: 'perfect' | 'good' | 'early' | 'late'; spin: 0 | 180 }
@@ -201,9 +203,10 @@ export class TrickController {
       switchTakeoff: this.switchTakeoff, late, grabs: merged, maxTweak, pressPop: this.pressPop, butter: this.butter,
     });
     const signature = `${this.switchTakeoff ? 'sw' : ''}${direction}${spinDeg}|${flipDir}${fullFlipish}|${merged.map(g => g.id).join('>')}`;
+    const rotation = spinDeg || fullFlipish ? `${spinDeg}|${flipDir}${fullFlipish}` : [...new Set(merged.map(g => g.id))].sort().join('+');
     return {
       name, spinDeg, spinRaw: this.spin, flips: fullFlipish, flipRaw: this.flip, direction, flipDir, offAxis,
-      switchTakeoff: this.switchTakeoff, late, grabs: merged, maxTweak, pressPop: this.pressPop, butter: this.butter, hop: this.hop, airTime: this.airTime, signature,
+      switchTakeoff: this.switchTakeoff, late, grabs: merged, maxTweak, pressPop: this.pressPop, butter: this.butter, hop: this.hop, airTime: this.airTime, signature, rotation,
     };
   }
 }

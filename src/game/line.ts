@@ -25,6 +25,12 @@ export interface Stage {
 export const HUCKS_PER_STAGE = 4;
 export const MAX_LIVES = 3;
 export const MAX_CHAIN = 10;
+/** Clean tricks it takes to show you can ride a stage's timing: until then the mountain waits. */
+export const STAGE_TRICKS = 2;
+/** The first calls in the list teach the controls. After this many misses in a row the judges offer a breather. */
+const BASICS = 4, PATIENCE = 3;
+/** How long the judges remember a rotation: seen in the last REPEAT it pays half, not seen in the last FRESH it pays extra. */
+const REPEAT = 2, FRESH = 5;
 
 const STAGES: Stage[] = [
   { name: 'Bluebird', mood: 'day', deck: 0.4, pace: 1.0, tier: 0, cats: 0 },
@@ -44,6 +50,8 @@ export function stageAt(huck: number): Stage & { index: number } {
 
 export interface Call {
   id: string; label: string; tier: number;
+  /** The easier version of the same thing, which the rider has to have landed first. */
+  after?: string;
   /** How to do it, per control scheme. */
   touch: string; keys: string;
   test: (s: RunScore) => boolean;
@@ -67,10 +75,10 @@ export const CALLS: Call[] = [
   { id: 'tweak', label: 'Tweak it', tier: 2, touch: 'Drag past the wheel’s rim', keys: 'Grab with Shift held', test: s => s.trick.maxTweak > 0.65 },
   { id: 'late', label: 'Late spin', tier: 2, touch: 'Wait for the top, then spin', keys: 'Wait for the top, then spin', test: s => s.trick.late },
   { id: 'front', label: 'Frontflip + grab', tier: 2, touch: 'Stick up, hold the wheel', keys: '↑, then J', test: s => s.trick.flipDir === 'front' && grabs(s) >= 1 },
-  { id: 'spin1080', label: '1080 or bigger', tier: 3, touch: 'Spin right off the knuckle', keys: 'Spin right off the knuckle', test: s => s.trick.spinDeg >= 1080 },
+  { id: 'spin1080', label: '1080 or bigger', tier: 3, after: 'spin720', touch: 'Spin right off the knuckle', keys: 'Spin right off the knuckle', test: s => s.trick.spinDeg >= 1080 },
   { id: 'double', label: 'Double flip', tier: 3, touch: 'Hold the stick down off the knuckle', keys: 'Hold ↓ off the knuckle', test: s => s.trick.flips >= 2 },
-  { id: 'three', label: 'Three grabs', tier: 3, touch: 'Slide right around the wheel', keys: 'J, then K, then L', test: s => grabs(s) >= 3 },
-  { id: 'corkgrab', label: 'Cork 540 + grab', tier: 3, touch: 'Diagonal stick, hold the wheel', keys: '← and ↓, then J', test: s => s.trick.offAxis && s.trick.spinDeg >= 540 && grabs(s) >= 1 },
+  { id: 'three', label: 'Three grabs', tier: 3, after: 'twograbs', touch: 'Slide right around the wheel', keys: 'J, then K, then L', test: s => grabs(s) >= 3 },
+  { id: 'corkgrab', label: 'Cork 540 + grab', tier: 3, after: 'cork', touch: 'Diagonal stick, hold the wheel', keys: '← and ↓, then J', test: s => s.trick.offAxis && s.trick.spinDeg >= 540 && grabs(s) >= 1 },
 ];
 
 export type PickupKind = 'letter' | 'snowman' | 'cat';
@@ -80,7 +88,7 @@ export const WORD = 'HUCK';
 const LANES = [-5, 0, 5];
 
 export interface Landed {
-  points: number; chainUsed: number; chain: number; callHit: boolean; repeat: boolean; stageUp: boolean;
+  points: number; chainUsed: number; chain: number; callHit: boolean; repeat: boolean; fresh: boolean; stageUp: boolean;
 }
 
 export class LineGame {
@@ -88,23 +96,30 @@ export class LineGame {
   chain = 1; bestChain = 1;
   score = 0;
   hucks = 0;          // tricks landed
-  attempts = 0;       // knuckles used up, landed or not: this is what moves the stages on
+  attempts = 0;       // knuckles used up, landed or not
   snowmen = 0; calls = 0;
   letters = [false, false, false, false];
   best: { name: string; points: number } | null = null;
   call: Call;
   pickups: Pickup[] = [];
   private recent: string[] = [];
-  private recentCalls: string[] = [];
+  private asked: string[] = [];
+  /** Every call the rider has shown they can do this run, asked for or not. */
+  private shown = new Set<string>();
+  /** Knuckles that counted towards the stages, and the clean tricks landed in this one. */
+  private climb = 0;
+  private proven = 0;
   private R: () => number;
 
   constructor(seed: number) {
     this.R = rng(seed);
     this.call = CALLS[0];
-    this.recentCalls.push(this.call.id);
+    this.asked.push(this.call.id);
   }
 
-  get stage() { return stageAt(this.attempts); }
+  get stage() { return stageAt(this.climb); }
+  /** The judges have asked for this before and are still waiting: time to say how it is done. */
+  get coaching() { return !this.shown.has(this.call.id) && this.asked.indexOf(this.call.id) < this.asked.length - 1; }
   get over() { return this.lives <= 0; }
 
   /** What stands on the approach to knuckle n (n >= 1). */
@@ -114,7 +129,7 @@ export class LineGame {
     const lane = Math.floor(R() * 3);
     const next = this.letters.findIndex((got, i) => !got && !this.pickups.some(p => !p.taken && p.z > riderZ && p.letter === i));
     if (next >= 0) out.push({ kind: 'letter', x: LANES[lane], z: z0 + 36, letter: next, taken: false });
-    if (R() < stageAt(n).cats) {
+    if (R() < this.stage.cats) {
       // never in the letter's lane: there is always a clean line through
       const other = LANES.filter((_, i) => i !== lane);
       out.push({ kind: 'cat', x: other[Math.floor(R() * other.length)], z: z0 + 33, taken: false });
@@ -152,15 +167,23 @@ export class LineGame {
 
   smash() { this.snowmen++; const pts = 250 * this.chain; this.score += pts; return pts; }
 
+  /** What the judges make of a rotation right now. A different grab does not make it a different trick. */
+  seen(rotation: string): 'repeat' | 'fresh' | null {
+    if (!rotation) return null;
+    return this.recent.slice(-REPEAT).includes(rotation) ? 'repeat' : this.recent.slice(-FRESH).includes(rotation) ? null : 'fresh';
+  }
+
   land(s: RunScore): Landed {
     const trick = s.trick, sketchy = s.landing.grade === 'sketchy';
-    const plain = !trick.spinDeg && !trick.flips && !trick.grabs.length;
-    const repeat = !plain && this.recent.slice(-3).includes(trick.signature);
+    const plain = !trick.rotation, seen = this.seen(trick.rotation);
+    const repeat = seen === 'repeat', fresh = seen === 'fresh';
     const callHit = this.call.test(s);
     const chainUsed = this.chain;
-    const points = Math.round(s.total * chainUsed * (callHit ? 2 : 1) * (repeat ? 0.5 : 1));
+    const points = Math.round(s.total * chainUsed * (callHit ? 2 : 1) * (repeat ? 0.5 : fresh ? 1.5 : 1));
     this.score += points;
-    this.recent.push(trick.signature);
+    this.recent.push(trick.rotation);
+    for (const c of CALLS) if (c.test(s)) this.shown.add(c.id);
+    if (!sketchy && !plain) this.proven++;
     if (!this.best || points > this.best.points) this.best = { name: trick.name, points };
     // the chain grows on clean, fresh tricks; hitting the call is worth an extra link
     if (!sketchy && !plain && !repeat) this.chain++;
@@ -168,7 +191,7 @@ export class LineGame {
     this.chain = Math.min(MAX_CHAIN, this.chain);
     this.bestChain = Math.max(this.bestChain, this.chain);
     this.hucks++;
-    return { points, chainUsed, chain: this.chain, callHit, repeat, stageUp: this.advance() };
+    return { points, chainUsed, chain: this.chain, callHit, repeat, fresh, stageUp: this.advance() };
   }
 
   /** A bail: a life and the chain are gone. `onKnuckle`: the bail used up a knuckle. */
@@ -188,19 +211,24 @@ export class LineGame {
   private advance() {
     const before = this.stage.index;
     this.attempts++;
+    // the last knuckle of a stage repeats until the rider has shown they can ride at this speed
+    if ((this.climb + 1) % HUCKS_PER_STAGE || this.proven >= STAGE_TRICKS) this.climb++;
+    const stageUp = this.stage.index !== before;
+    if (stageUp) this.proven = 0;
     this.nextCall();
-    return this.stage.index !== before;
+    return stageUp;
   }
 
   private nextCall() {
-    const top = this.stage.tier;
-    // the first calls walk new riders through grab, spin, flip; after that it is a draw
-    if (this.attempts < 4) this.call = CALLS[this.attempts];
-    else {
-      const pool = CALLS.filter(c => c.tier <= top && c.tier >= top - 1 && !this.recentCalls.slice(-4).includes(c.id));
-      this.call = pool[Math.floor(this.R() * pool.length)];
-    }
-    this.recentCalls.push(this.call.id);
+    const top = this.stage.tier, R = this.R, draw = (from: Call[]) => from[Math.floor(R() * from.length)];
+    // new riders are walked through grab, spin, method, flip, and each one stays up until it has been landed
+    const basic = CALLS.slice(0, BASICS).find(c => !this.shown.has(c.id));
+    if (basic) {
+      const known = CALLS.filter(c => c.tier <= top && this.shown.has(c.id));
+      // stuck on it: a breather with something they can already do, then back to it
+      const stuck = this.asked.length >= PATIENCE && this.asked.slice(-PATIENCE).every(id => id === basic.id);
+      this.call = stuck && known.length ? draw(known) : basic;
+    } else this.call = draw(CALLS.filter(c => c.tier <= top && c.tier >= top - 1 && (!c.after || this.shown.has(c.after)) && !this.asked.slice(-4).includes(c.id)));
+    this.asked.push(this.call.id);
   }
 }
-

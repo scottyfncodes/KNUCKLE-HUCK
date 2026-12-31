@@ -123,11 +123,11 @@ export class Hud {
   /** 0..1 streaks at the screen edge for a sense of speed. */
   speedLines(k: number) { this.lines.style.opacity = k < 0.02 ? '0' : k.toFixed(2); }
 
-  trickLive(name: string, chips: string[], mult: number, visible: boolean) {
+  trickLive(name: string, chips: string[], mult: number, visible: boolean, seen = false) {
     this.trick.style.opacity = visible && name ? '1' : '0';
     if (!visible) return;
     if (this.trickName.textContent !== name) this.trickName.textContent = name;
-    const html = chips.map(c => `<span class="chip on">${c}</span>`).join('') + (mult > 1.01 ? `<span class="mult">×${mult.toFixed(1)}</span>` : '');
+    const html = chips.map(c => `<span class="chip on">${c}</span>`).join('') + (seen ? '<span class="chip hot">seen it</span>' : '') + (mult > 1.01 ? `<span class="mult">×${mult.toFixed(1)}</span>` : '');
     if (this.trickChips.innerHTML !== html) this.trickChips.innerHTML = html;
   }
 
@@ -198,9 +198,10 @@ export class Hud {
     if (b.textContent !== `×${o.chain}`) { b.textContent = `×${o.chain}`; bump(chain); }
     chain.dataset.heat = String(o.chain >= 7 ? 3 : o.chain >= 4 ? 2 : o.chain >= 2 ? 1 : 0);
   }
-  call(label: string, how: string) {
+  call(label: string, how: string, waiting = false) {
     const c = this.q('.call');
     c.classList.remove('hit');
+    this.q('.call .k').textContent = waiting ? 'Judges still want' : 'Judges want';
     this.q('.call .w').textContent = label; this.q('.call .how').textContent = how;
     bump(c);
   }

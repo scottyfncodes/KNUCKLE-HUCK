@@ -28,10 +28,10 @@ export const CHALLENGES: Challenge[] = [
     test: s => landed(s) && s.trick.hop?.timing === 'perfect' && s.pop?.timing === 'perfect' },
   { id: 'cork', name: 'Pop the Cork', desc: 'Land any off-axis cork or rodeo.', reward: 'Chrome helmet',
     test: s => landed(s) && s.trick.offAxis },
-  { id: 'nodupes', name: 'No Repeats', desc: 'Land three tricks in a row, all different.', reward: 'Tall tee',
+  { id: 'nodupes', name: 'No Repeats', desc: 'Land three tricks in a row without repeating a rotation.', reward: 'Tall tee',
     test: (s, h) => {
       const last = [...h, s].slice(-3);
-      return last.length === 3 && last.every(landed) && new Set(last.map(x => x.trick.signature)).size === 3;
+      return last.length === 3 && last.every(landed) && new Set(last.map(x => x.trick.rotation)).size === 3;
     } },
   { id: 'stomp', name: 'Stomp It', desc: 'Get a STOMPED landing in the sweet spot.', reward: 'XP +800',
     test: s => s.landing.grade === 'stomped' },

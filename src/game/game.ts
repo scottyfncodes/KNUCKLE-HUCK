@@ -419,7 +419,7 @@ export class Game {
     const scored = s.results.map((r, i) => ({ r, v: s.totals[i] ?? 0 })).filter(x => x.r).sort((a, b) => b.v - a.v);
     if (!scored.length) return 0;
     const first = scored[0];
-    const second = scored.find(x => x !== first && x.r!.trick.signature !== first.r!.trick.signature);
+    const second = scored.find(x => x !== first && x.r!.trick.rotation !== first.r!.trick.rotation);
     const dupe = scored.find(x => x !== first);
     return first.v + (second ? second.v : dupe ? Math.round(dupe.v * 0.5) : 0);
   }
@@ -585,7 +585,7 @@ export class Game {
   // ------------------------------------------------------------------ FULL SEND
   private showCall() {
     const c = this.session!.line!.call;
-    this.hud.call(c.label, this.touch ? c.touch : c.keys);
+    this.hud.call(c.label, this.touch ? c.touch : c.keys, this.session!.line!.coaching);
   }
 
   /** Letters, snowmen and snowcats on the approach. */
@@ -628,7 +628,8 @@ export class Game {
     if (where) notes.push(where);
     if (r.chainUsed > 1) notes.push(`×${r.chainUsed} chain`);
     if (r.callHit) notes.push('×2 judges’ call');
-    if (r.repeat) notes.push('Seen it: half points');
+    if (r.repeat) notes.push(`Same ${score.trick.spinDeg || score.trick.flips ? 'rotation' : 'grab'}: half points`);
+    if (r.fresh) notes.push('×1.5 fresh');
     this.hud.scorePop(`+${fmt(r.points)}`, [score.trick.name, notes.join(' · ')].filter(Boolean));
     if (r.callHit) { this.hud.callHit(); this.audio.callHit(); this.audio.announce(pick(LINES.call), true); }
     else if (r.chain > r.chainUsed) this.audio.chain(r.chain);
@@ -891,7 +892,7 @@ export class Game {
       if (run.tricks.grab && run.tricks.tweak > 0.6) chips.push('tweak!');
       const elements = (sum.spinDeg >= 180 ? 1 : 0) + (sum.flips ? 1 : 0) + (sum.offAxis ? 1 : 0) + sum.grabs.length + (sum.maxTweak > 0.65 ? 1 : 0) + (sum.switchTakeoff ? 1 : 0) + (sum.late ? 1 : 0) + (sum.pressPop !== 'none' ? 1 : 0) + (sum.butter ? 1 : 0) + (sum.hop ? 1 : 0);
       const live = run.tricks.grab ? `${sum.name}${sum.grabs.length === 0 ? ' ' + GRAB_NAME[run.tricks.grab] : ''}` : sum.name;
-      this.hud.trickLive(live === 'Straight Air' && run.tricks.airTime < 0.4 ? '' : live, chips, 1 + Math.max(0, elements - 1) * 0.2, true);
+      this.hud.trickLive(live === 'Straight Air' && run.tricks.airTime < 0.4 ? '' : live, chips, 1 + Math.max(0, elements - 1) * 0.2, true, line?.seen(sum.rotation) === 'repeat');
       // landing indicator
       const gy = groundY(ph.pos.x, ph.pos.z);
       const hag = ph.pos.y - gy;
@@ -908,7 +909,8 @@ export class Game {
     }
     this.hud.setMode(line ? fmt(line.score) : this.modeName(), this.modeSub());
     if (line) this.hud.lineState(line);
-    // contextual hints for new riders
+    // contextual hints for new riders, and for anyone the judges are still waiting on
+    const coach = line?.coaching && run.airborne && run.tricks.airTime < 1.6 ? `<b>${line.call.label}:</b> ${this.touch ? line.call.touch : line.call.keys}` : '';
     if (this.save.settings.showTutorialHints && this.save.totalRuns < 6) {
       let h = '';
       const keys = !this.touch;
@@ -917,11 +919,12 @@ export class Game {
       else if (run.hopAir) h = keys ? 'Now <b>HOLD SPACE</b>…' : 'Now <b>HOLD</b>…';
       else if (run.phase === 'ride' && z >= LOCAL.hopEndZ && !ph.loading && z < LOCAL.knuckleZ - 1) h = keys ? '<b>HOLD SPACE</b> to load the huck' : '<b>HOLD</b> to load the huck';
       else if (run.phase === 'ride' && ph.loading && z > LOCAL.knuckleZ - 5) h = '<b>RELEASE</b> on the blue line!';
+      else if (coach) h = coach;
       else if (run.airborne && run.tricks.airTime < 1.2) h = keys ? '<b>Arrows</b> spin/flip · <b>J U O P L I K</b> grab' : '<b>Stick</b> = spin/flip · <b>wheel</b> = grab';
       else if (run.airborne && ph.vel.y < 0 && run.tricks.neutralTime < 0.1) h = '<b>LET GO</b> of everything to land';
       this.hud.setHint(h);
       void inp;
-    } else this.hud.setHint('');
+    } else this.hud.setHint(this.save.settings.showTutorialHints ? coach : '');
   }
 
   // ------------------------------------------------------------------ end of attempt
