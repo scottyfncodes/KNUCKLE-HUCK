@@ -14,10 +14,11 @@ An arcade snowboarding game about one thing: hitting the knuckle of a massive Bi
 The headline mode: one endless line, knuckle after knuckle, three lives.
 
 - **Chain:** every clean trick you have not just done adds a link and multiplies the next score, up to ×10. A bail or rolling a knuckle without hucking drops it to ×1.
-- **Judges' call:** each knuckle they ask for something. Land it for double points and an extra link.
+- **Variety:** the judges go by rotation. One they have not seen in your last five tricks pays ×1.5; one from your last two pays half and adds no link, whatever the grab, direction or stance. Grabs still earn style, creativity and most of the calls, and on a straight air the grab *is* the trick.
+- **Judges' call:** each knuckle they ask for something. Land it for double points and an extra link. They start with the basics (grab, 360, Method, backflip) and hold each one until you have landed it; a bigger version is only asked for after the smaller one.
 - **On the approach:** smash snowmen for points, collect H-U-C-K for a life, stay out of the snowcat's way.
 - **MEGA HUCK:** fill the Sick Meter and the next pop goes much bigger, at the top score multiplier.
-- **Stages:** every four knuckles the light changes (Bluebird, Golden Hour, Last Chair, Night Session, Whiteout), the slow motion gets shorter and the judges get pickier.
+- **Stages:** every four knuckles, once you have landed two clean tricks at the current speed, the light changes (Bluebird, Golden Hour, Last Chair, Night Session, Whiteout), the slow motion gets shorter and the judges get pickier.
 - **Challenge a friend:** the end screen shares a link (`?beat=SCORE&by=NAME`) that sets your score as their target. Scores in links are not verified.
 
 Other modes: **Big Air Jam** (4 attempts, best two different tricks count, vs. a field of rivals), **Score Attack** (6 levels), **Trick Challenges** (15), **Free Ride**, **Daily Huck** (date-seeded setup: loaner board, wind, snow speed, bonus grab).

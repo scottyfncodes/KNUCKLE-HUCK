@@ -173,7 +173,7 @@ export class Screens {
   // ---------------------------------------------------------------- tutorial
   tutorial(done: () => void) {
     const steps = [
-      { h: 'Full Send', p: 'Knuckle after knuckle, faster every stage. Land <b>new tricks clean</b> to grow your chain. Land <b>what the judges call</b> for double points. Three bails and the line is over.', k: 'Smash snowmen. Dodge snowcats. Spell H-U-C-K for a life. Fill the Sick Meter for a MEGA HUCK.' },
+      { h: 'Full Send', p: 'Knuckle after knuckle, faster every stage. <b>Mix up your rotations</b>: a fresh one pays extra, the same one again pays half, whatever you grab. Land <b>what the judges call</b> for double. Three bails and the line is over.', k: 'Smash snowmen. Dodge snowcats. Spell H-U-C-K for a life. Fill the Sick Meter for a MEGA HUCK.' },
       { h: 'Drop in & steer', p: 'Drag anywhere on the <b>left side</b> to steer. Push <b>up to tuck</b> for speed, <b>down to check</b> speed. The green band on the speedo is the knuckle sweet spot.', k: 'Keys: ← → steer · ↑ tuck · ↓ check' },
       { h: 'Hop, then huck', p: 'The deck runs in slow motion. <b>Tap POP on the orange line</b> to hop — land it and the board rebounds. Then <b>hold POP and release on the blue knuckle line</b> to huck. Two beats: hop… HUCK.', k: 'Keys: tap SPACE to hop · hold SPACE, release to huck · ← → during the hop = hop 180' },
       { h: 'Spin & flip', p: 'In the air, the <b>left stick spins</b> (left/right) and <b>flips</b> (up = frontflip, down = backflip). Push diagonally for corks, rodeos and mistys. Let go and the rider finishes the rotation.', k: 'Keys: arrows / WASD' },
